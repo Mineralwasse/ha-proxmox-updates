@@ -1,92 +1,169 @@
-"""Proxmox LXC & Docker Updates integration."""
+"""Home Assistant integration for the versioned Proxmox update agent."""
+
 from __future__ import annotations
 
-import json
-import logging
-from datetime import timedelta
+from asyncio import Lock
+from dataclasses import dataclass, field
 from pathlib import Path
 
-import aiohttp
-from homeassistant.components import panel_custom
+from homeassistant.components import frontend as ha_frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
-DOMAIN = "proxmox_updates"
-PLATFORMS = ["update", "button", "sensor", "binary_sensor"]
-_MANIFEST = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
-PANEL_URL = f"/proxmox_updates_frontend/proxmox-updates-panel.js?v={_MANIFEST.get('version', '1')}"
-_LOGGER = logging.getLogger(__name__)
+from .agent_client import AgentClient
+from .const import (
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
+    PANEL_PATH,
+)
+from .coordinator import ProxmoxConfigEntry, ProxmoxCoordinator
+from .websocket import async_register_websocket
+
+PLATFORMS = (Platform.UPDATE, Platform.SENSOR, Platform.BINARY_SENSOR)
+_STATIC_URL = "/proxmox_updates_frontend"
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Proxmox Updates from a config entry."""
-    url = entry.data["url"].rstrip("/")
-    api_key = entry.data.get("api_key", "")
-    normal_interval = timedelta(seconds=entry.data.get("scan_interval", 300))
-    fast_interval = timedelta(seconds=3)
-    headers = {"X-API-Key": api_key} if api_key else {}
+@dataclass
+class PanelRuntime:
+    """Track the panel across load, reload and removal of multiple nodes."""
 
-    coordinator: DataUpdateCoordinator | None = None
+    module_url: str
+    entries: set[str] = field(default_factory=set)
+    lock: Lock = field(default_factory=Lock)
 
-    async def _async_fetch():
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    f"{url}/status",
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as resp:
-                    resp.raise_for_status()
-                    data = await resp.json()
-                    if coordinator is not None:
-                        active = bool(data.get("checking") or data.get("updating"))
-                        coordinator.update_interval = fast_interval if active else normal_interval
-                    return data
-        except Exception as err:
-            raise UpdateFailed(f"Error fetching {url}/status: {err}") from err
 
-    coordinator = DataUpdateCoordinator(
-        hass,
-        _LOGGER,
-        name=DOMAIN,
-        update_method=_async_fetch,
-        update_interval=normal_interval,
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register shared routes once for this Home Assistant instance."""
+    integration = await async_get_integration(hass, DOMAIN)
+    frontend_dir = Path(__file__).parent / "frontend"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(_STATIC_URL, str(frontend_dir), False)]
     )
-    await coordinator.async_config_entry_first_refresh()
-
-    domain_data = hass.data.setdefault(DOMAIN, {})
-    domain_data[entry.entry_id] = {
-        "coordinator": coordinator,
-        "url": url,
-        "headers": headers,
-    }
-
-    if not domain_data.get("_panel_registered"):
-        frontend_dir = Path(__file__).parent / "frontend"
-        await hass.http.async_register_static_paths([
-            StaticPathConfig("/proxmox_updates_frontend", str(frontend_dir), False)
-        ])
-        await panel_custom.async_register_panel(
-            hass,
-            webcomponent_name="proxmox-updates-panel",
-            frontend_url_path="proxmox-center",
-            sidebar_title="Proxmox Center",
-            sidebar_icon="mdi:server-network",
-            module_url=PANEL_URL,
-            embed_iframe=False,
-            require_admin=False,
-        )
-        domain_data["_panel_registered"] = True
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hass.data[DOMAIN] = PanelRuntime(
+        f"{_STATIC_URL}/proxmox-updates-panel.js?v={integration.version}"
+    )
+    async_register_websocket(hass)
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unload_ok
+@callback
+def _migrate_registry(
+    hass: HomeAssistant, entry: ProxmoxConfigEntry, agent_id: str
+) -> None:
+    registry = er.async_get(hass)
+    for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if registered.platform != DOMAIN:
+            continue
+        if registered.domain == Platform.BUTTON:
+            if registered.disabled_by is None:
+                registry.async_update_entity(
+                    registered.entity_id,
+                    disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+                )
+        elif registered.unique_id.startswith(
+            "proxmox_"
+        ) and not registered.unique_id.startswith(f"{agent_id}:"):
+            registry.async_update_entity(
+                registered.entity_id, new_unique_id=f"{agent_id}:{registered.unique_id}"
+            )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ProxmoxConfigEntry) -> bool:
+    """Retain the connection settings of a v1 entry until it reconnects."""
+    if entry.version == 1:
+        hass.config_entries.async_update_entry(entry, version=2)
+    return entry.version == 2
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ProxmoxConfigEntry) -> bool:
+    """Connect, bind registry identity and forward the native entities."""
+    try:
+        client = AgentClient(
+            async_get_clientsession(hass),
+            entry.data["url"],
+            entry.data.get("api_key", ""),
+        )
+    except (KeyError, ValueError) as err:
+        raise ConfigEntryAuthFailed(
+            "Configure a secure agent URL and an API key"
+        ) from err
+
+    interval = entry.data.get("scan_interval", DEFAULT_SCAN_INTERVAL)
+    if (
+        type(interval) is not int
+        or not MIN_SCAN_INTERVAL <= interval <= MAX_SCAN_INTERVAL
+    ):
+        interval = DEFAULT_SCAN_INTERVAL
+
+    coordinator = ProxmoxCoordinator(hass, entry, client, interval)
+    await coordinator.async_config_entry_first_refresh()
+    agent_id = coordinator.data["agent_id"]
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id != entry.entry_id and (
+            other.unique_id == agent_id or other.data.get("agent_id") == agent_id
+        ):
+            raise ConfigEntryError("This Proxmox agent is already configured")
+    _migrate_registry(hass, entry, agent_id)
+    if entry.unique_id != agent_id or entry.data.get("agent_id") != agent_id:
+        hass.config_entries.async_update_entry(
+            entry, unique_id=agent_id, data={**entry.data, "agent_id": agent_id}
+        )
+    entry.runtime_data = coordinator
+
+    await _async_register_panel_entry(hass, entry.entry_id)
+    forwarded = False
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        forwarded = True
+    finally:
+        if not forwarded:
+            await _async_unregister_panel_entry(hass, entry.entry_id)
+    return True
+
+
+async def _async_register_panel_entry(hass: HomeAssistant, entry_id: str) -> None:
+    panel: PanelRuntime = hass.data[DOMAIN]
+    async with panel.lock:
+        if not panel.entries:
+            try:
+                await panel_custom.async_register_panel(
+                    hass,
+                    webcomponent_name="proxmox-updates-panel",
+                    frontend_url_path=PANEL_PATH,
+                    sidebar_title="Proxmox Center",
+                    sidebar_icon="mdi:server-network",
+                    module_url=panel.module_url,
+                    require_admin=True,
+                )
+            except ValueError as err:
+                raise ConfigEntryError(
+                    "The Proxmox Center URL is already in use"
+                ) from err
+        panel.entries.add(entry_id)
+
+
+async def _async_unregister_panel_entry(hass: HomeAssistant, entry_id: str) -> None:
+    panel: PanelRuntime = hass.data[DOMAIN]
+    async with panel.lock:
+        if entry_id not in panel.entries:
+            return
+        panel.entries.remove(entry_id)
+        if not panel.entries:
+            ha_frontend.async_remove_panel(hass, PANEL_PATH, warn_if_unknown=False)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ProxmoxConfigEntry) -> bool:
+    """Unload node entities and remove the panel when the final node leaves."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+
+    await _async_unregister_panel_entry(hass, entry.entry_id)
+    return True
