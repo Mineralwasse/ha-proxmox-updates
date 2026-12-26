@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.0
+
+- PBS-Backupprüfung mit bestätigter Gast- und Datastore-Zuordnung und optionaler Verifikationspflicht.
+- Bestätigte, zeitlich begrenzte Wartungspläne mit Zielauswahl und Cluster-Prüfungen vor Host-Updates.
+- Bestätigte Compose-Image-Rollbacks mit gespeichertem Digest, Replikat- und Healthcheck.
+
 ## v2.0.0
 
 - Versionierte Agent-API und gemeinsames Release für Agent und Home-Assistant-Integration.

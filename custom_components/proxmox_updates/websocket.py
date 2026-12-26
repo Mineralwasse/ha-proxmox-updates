@@ -10,7 +10,13 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 
-from .agent_client import AgentError, action_route, get_target, target_is_current
+from .agent_client import (
+    JOB_ACTIONS,
+    AgentError,
+    action_route,
+    get_target,
+    target_is_current,
+)
 from .const import DOMAIN
 from .coordinator import ProxmoxConfigEntry, ProxmoxCoordinator
 
@@ -64,9 +70,10 @@ def _ws_status(
     {
         vol.Required("type"): ACTION_TYPE,
         vol.Required("entry_id"): vol.All(str, vol.Length(min=1, max=128)),
-        vol.Required("action"): vol.In({"check", "update", "reboot", "preview"}),
+        vol.Required("action"): vol.In(JOB_ACTIONS),
         vol.Optional("target"): vol.All(str, vol.Length(min=1, max=160)),
         vol.Optional("inventory_generation"): vol.All(str, vol.Length(min=32, max=32)),
+        vol.Optional("checkpoint_id"): vol.All(str, vol.Length(min=1, max=128)),
         vol.Optional("expected_targets"): vol.All(
             [vol.All(str, vol.Length(min=1, max=160))],
             vol.Length(min=1, max=4096),
@@ -107,7 +114,25 @@ async def _ws_action(
             "The inventory changed. Refresh and review the target before continuing",
         )
         return
-    if target and target != "all":
+    if (
+        action in {"plan", "execute-plan"}
+        and status["capabilities"].get("maintenance_plan") is not True
+    ):
+        connection.send_error(
+            msg["id"], "not_ready", "This agent does not offer maintenance planning"
+        )
+        return
+    if action == "rollback":
+        info = get_target(status, target)
+        checkpoint = info.get("rollback") if info else None
+        if not checkpoint or checkpoint["id"] != msg.get("checkpoint_id"):
+            connection.send_error(
+                msg["id"],
+                "conflict",
+                "Review the current rollback checkpoint before continuing",
+            )
+            return
+    elif target and target != "all" and action != "execute-plan":
         info = get_target(status, target)
         if not target_is_current(status, info):
             connection.send_error(
@@ -123,12 +148,16 @@ async def _ws_action(
                 msg["id"], "not_ready", "The target does not allow this action"
             )
             return
+    checkpoint_params = (
+        {"checkpoint_id": msg["checkpoint_id"]} if "checkpoint_id" in msg else {}
+    )
     try:
         job_id = await coordinator.client.start(
             action,
             target,
             expected_targets=msg.get("expected_targets"),
             inventory_generation=generation,
+            **checkpoint_params,
         )
     except ValueError:
         connection.send_error(

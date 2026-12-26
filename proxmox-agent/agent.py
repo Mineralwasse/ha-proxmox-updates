@@ -28,8 +28,12 @@ from urllib.error import URLError
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
+from compose_rollback import ComposeRollback, RollbackError, RollbackUnavailable
+from maintenance import MaintenanceError, cluster_readiness
+from pbs import load_pbs_bindings, pbs_backup, scan_pbs
+
 API_VERSION = 2
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.1.0"
 KINDS = {"lxc": "lxcs", "vm": "vms", "docker": "docker"}
 COMPOSE_FILES = (
     "compose.yaml",
@@ -91,6 +95,9 @@ class Settings:
     max_backup_age: float | None
     allow_host_updates: bool
     node_name: str
+    pbs_storages: tuple[str, ...] = ()
+    pbs_bindings: Path = Path("/opt/pve-update-agent/pbs-bindings.json")
+    require_verified_pbs: bool = False
 
     @classmethod
     def from_env(cls, env=None):
@@ -127,6 +134,21 @@ class Settings:
         host_updates = env.get("ALLOW_HOST_UPDATES", "false").lower()
         if host_updates not in {"true", "false"}:
             raise ValueError("ALLOW_HOST_UPDATES must be true or false")
+        pbs_storages = tuple(
+            part.strip()
+            for part in env.get("PBS_STORAGE_IDS", "").split(",")
+            if part.strip()
+        )
+        require_pbs = env.get("PBS_REQUIRE_VERIFIED", "false").lower()
+        if require_pbs not in {"true", "false"} or (
+            require_pbs == "true" and not pbs_storages
+        ):
+            raise ValueError("PBS_REQUIRE_VERIFIED requires explicit PBS_STORAGE_IDS")
+        if len(set(pbs_storages)) != len(pbs_storages) or any(
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", storage)
+            for storage in pbs_storages
+        ):
+            raise ValueError("Invalid PBS_STORAGE_IDS")
         return cls(
             token,
             write_token,
@@ -141,6 +163,11 @@ class Settings:
             max_backup_age,
             host_updates == "true",
             socket.gethostname().split(".", 1)[0],
+            pbs_storages,
+            Path(
+                env.get("PBS_BINDINGS_FILE", "/opt/pve-update-agent/pbs-bindings.json")
+            ),
+            require_pbs == "true",
         )
 
 
@@ -158,6 +185,8 @@ class Target:
     repository: str = ""
     guest_name: str = ""
     guest_generation: tuple[int, int] | None = None
+    guest_identity: str | None = None
+    guest_locked: bool = False
 
     @property
     def route(self):
@@ -425,7 +454,29 @@ def absolute_guest_path(value):
     )
 
 
-def guest_config_generation(node, kind, identifier):
+def guest_config_identity(kind, identifier, config):
+    """Fingerprint active guest config independently of vzdump locks and snapshots."""
+    fields = {}
+    locked = False
+    for line in config.splitlines():
+        if line.startswith("["):
+            break
+        name, separator, value = line.partition(":")
+        if not separator or name.startswith("#"):
+            continue
+        if name == "lock":
+            locked = bool(value.strip())
+        elif name not in {"digest", "parent"}:
+            fields[name] = value.strip()
+    if not fields:
+        return None, locked
+    canonical = json.dumps(
+        [kind, identifier, fields], sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest(), locked
+
+
+def guest_config_evidence(node, kind, identifier):
     config = (
         Path("/etc/pve/nodes")
         / node
@@ -433,10 +484,15 @@ def guest_config_generation(node, kind, identifier):
         / f"{identifier}.conf"
     )
     try:
-        stat = config.stat()
-        return stat.st_ino, stat.st_mtime_ns
-    except OSError:
-        return None
+        with config.open() as handle:
+            before = os.fstat(handle.fileno())
+            identity, locked = guest_config_identity(kind, identifier, handle.read())
+            after = config.stat()
+        if (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns):
+            return (after.st_ino, after.st_mtime_ns), identity, locked
+    except (OSError, UnicodeError):
+        pass
+    return None, None, False
 
 
 def discover_guests(node_name):
@@ -466,6 +522,9 @@ def discover_guests(node_name):
         identifier = str(item.get("vmid", ""))
         if kind is not None and valid_guest_id(identifier):
             name = str(item.get("name") or identifier)
+            generation, identity, locked = guest_config_evidence(
+                node_name, kind, identifier
+            )
             guests.append(
                 Target(
                     kind,
@@ -473,9 +532,9 @@ def discover_guests(node_name):
                     name,
                     item.get("status") == "running",
                     guest_name=name,
-                    guest_generation=guest_config_generation(
-                        node_name, kind, identifier
-                    ),
+                    guest_generation=generation,
+                    guest_identity=identity,
+                    guest_locked=locked,
                 )
             )
     return sorted(guests, key=lambda target: (target.kind, target.identifier))
@@ -619,6 +678,8 @@ def discovered_stacks(guest, occupied):
                 approved=False,
                 guest_name=guest.guest_name,
                 guest_generation=guest.guest_generation,
+                guest_identity=guest.guest_identity,
+                guest_locked=guest.guest_locked,
             )
         )
         occupied.add(key)
@@ -632,7 +693,12 @@ def compose(target, args, *, timeout=30):
             ("-f", str(PurePosixPath(target.directory) / target.compose_file))
         )
     # Set even for no selected profiles so a guest .env cannot opt into extra services.
-    command = ["env", f"COMPOSE_PROFILES={','.join(target.profiles)}", *command]
+    command = [
+        "env",
+        f"COMPOSE_PROFILES={','.join(target.profiles)}",
+        "COMPOSE_REMOVE_ORPHANS=false",
+        *command,
+    ]
     for profile in target.profiles:
         command.extend(("--profile", profile))
     return target_command(
@@ -894,7 +960,7 @@ def docker_update_plan(target):
     return plan
 
 
-def install_docker(target, plan, progress):
+def install_docker(target, plan, progress, save_checkpoint=None):
     if not plan["outdated"]:
         return {"updated_images": [], "services": [], "skipped": "Images are current"}
     images_by_service = plan["services"]
@@ -926,6 +992,20 @@ def install_docker(target, plan, progress):
         != plan["running_replicas"]
     ):
         raise AgentError("Running Compose containers changed during the image pull")
+    if save_checkpoint is not None:
+        save_checkpoint(expected_ids)
+        for image, expected in expected_ids.items():
+            if docker_inspect(target, image)["Id"] != expected:
+                raise AgentError("A local image tag changed during checkpoint creation")
+        if compose_fingerprint(compose_config(target)) != plan["config_fingerprint"]:
+            raise AgentError("Compose configuration changed during checkpoint creation")
+        if (
+            compose_replicas(images_by_service, compose_ps(target))
+            != plan["running_replicas"]
+        ):
+            raise AgentError(
+                "Running Compose containers changed during checkpoint creation"
+            )
     scales = [
         item
         for name, ids in plan["running_replicas"].items()
@@ -1010,6 +1090,19 @@ class Agent:
         self.targets = {}
         self.inventory_generation = uuid.uuid4().hex
         self.jobs = OrderedDict()
+        self.plans = {}
+        self.checkpoints = {}
+        self.pbs_inventory = None
+        self.pbs_assignments = {}
+        self.rollback = ComposeRollback(
+            compose_config=compose_config,
+            compose_ps=compose_ps,
+            compose_replicas=compose_replicas,
+            compose_fingerprint=compose_fingerprint,
+            docker_inspect=docker_inspect,
+            target_command=target_command,
+            command_error=AgentError,
+        )
         self.active_id = None
         self.closing = False
         self.idle = threading.Event()
@@ -1049,6 +1142,8 @@ class Agent:
             for key in self.cache:
                 if isinstance(cached.get(key), dict):
                     self.cache[key] = cached[key]
+            if isinstance(cached.get("checkpoints"), dict):
+                self.checkpoints = cached["checkpoints"]
             for job in cached.get("recent_jobs", [])[-MAX_JOBS:]:
                 if not isinstance(job, dict) or not isinstance(job.get("id"), str):
                     continue
@@ -1074,6 +1169,7 @@ class Agent:
                         "last_result": self.last_result,
                         "last_error": self.last_error,
                         "recent_jobs": list(self.jobs.values()),
+                        "checkpoints": self.checkpoints,
                     }
                 )
             atomic_json(self.settings.state_file, snapshot)
@@ -1126,11 +1222,76 @@ class Agent:
         info["can_preview"] = bool(
             maintenance and not info["stale"] and not info["error"]
         )
+        if target and target.kind != "host":
+            if self.settings.pbs_storages:
+                info["pbs_backup"] = self._pbs_info(target)
+            checkpoint = self.checkpoints.get(target.route)
+            if (
+                maintenance
+                and target.kind == "docker"
+                and target.approved
+                and present
+                and backup_ok
+                and target.guest_identity is not None
+                and not self._is_stale(self.last_check)
+                and isinstance(checkpoint, dict)
+                and checkpoint.get("target_identity")
+                == self._checkpoint_identity(target)
+            ):
+                info["rollback"] = {
+                    key: checkpoint[key]
+                    for key in ("id", "created_at")
+                    if key in checkpoint
+                }
         return info
+
+    @staticmethod
+    def _checkpoint_identity(target):
+        return [
+            target.guest_name,
+            target.guest_identity,
+            target.vmid,
+            target.directory,
+            target.compose_file,
+            list(target.profiles),
+        ]
+
+    def _pbs_scan(self):
+        try:
+            return (
+                scan_pbs(self.settings.node_name, self.settings.pbs_storages, external),
+                load_pbs_bindings(self.settings.pbs_bindings),
+            )
+        except (ValueError, OSError, AgentError):
+            LOGGER.warning("Cannot read PBS inventory or guest bindings")
+            return None, {}
+
+    def _pbs_info(self, target, scan=None):
+        inventory, bindings = (
+            (self.pbs_inventory, self.pbs_assignments) if scan is None else scan
+        )
+        if inventory is None:
+            return {"state": "unavailable", "verified": False}
+        kind, identifier = target.guest
+        result = pbs_backup(
+            inventory, bindings, kind, identifier, target.guest_identity
+        )
+        return dict(result, verified=result.get("state") == "verified")
+
+    def _pbs_policy_ok(self, info):
+        age = info.get("age_days")
+        maximum = self.settings.max_backup_age
+        return info["verified"] and (
+            maximum is None or (age is not None and age <= maximum)
+        )
 
     def _backup_ok(self, target):
         threshold = self.settings.max_backup_age
-        if threshold is None or target.kind == "host":
+        if target.kind == "host":
+            return True
+        if self.settings.require_verified_pbs:
+            return self._pbs_policy_ok(self._pbs_info(target))
+        if threshold is None:
             return True
         age = (self.backup_ages or {}).get(target.guest)
         return age is not None and age <= threshold
@@ -1172,12 +1333,17 @@ class Agent:
                 ),
                 "capabilities": {
                     "maintenance": maintenance,
+                    "maintenance_plan": maintenance,
                     "preview": maintenance,
                     "host_update": maintenance and self.settings.allow_host_updates,
                 },
                 "last_check": self.last_check,
                 "checking": bool(current and current["action"] == "check"),
-                "updating": bool(current and current["action"] in {"update", "reboot"}),
+                "updating": bool(
+                    current
+                    and current["action"]
+                    in {"update", "reboot", "execute-plan", "rollback"}
+                ),
                 "last_error": self.inventory_error or self.last_error,
                 "last_result": self.last_result,
                 "host": home,
@@ -1312,6 +1478,8 @@ class Agent:
                         running=bool(guest and guest.running),
                         guest_name=guest.guest_name if guest else "",
                         guest_generation=guest.guest_generation if guest else None,
+                        guest_identity=guest.guest_identity if guest else None,
+                        guest_locked=bool(guest and guest.guest_locked),
                     )
                 )
         except AgentError as exc:
@@ -1334,6 +1502,7 @@ class Agent:
                     discovery_errors[guest.identifier] = str(exc)
         targets = [Target("host", name=self.settings.node_name), *guests, *stacks]
         backups = scan_backup_ages(self.settings.backup_dir)
+        pbs_scan = self._pbs_scan() if self.settings.pbs_storages else (None, {})
         with self.lock:
             self.backup_ages = backups
         records = []
@@ -1379,6 +1548,8 @@ class Agent:
             self.last_check = now_iso()
             self.inventory_error = None
             self.inventory_generation = uuid.uuid4().hex
+            self.plans.clear()
+            self.pbs_inventory, self.pbs_assignments = pbs_scan
         return {
             "checked_targets": len(records),
             "errors": sum(bool(record["error"]) for _, record in records),
@@ -1389,8 +1560,12 @@ class Agent:
     def _verify_target(self, target, *, backup):
         # Re-read inventory and allowlist immediately before privileged work.
         if target.kind == "host":
-            if backup and not self.settings.allow_host_updates:
-                raise AgentError("Host updates are disabled")
+            if backup:
+                if not self.settings.allow_host_updates:
+                    raise AgentError("Host updates are disabled")
+                readiness = self._cluster_readiness()
+                if readiness["blockers"]:
+                    raise AgentError("; ".join(readiness["blockers"]))
             return
         kind, identifier = target.guest
         current = next(
@@ -1403,20 +1578,40 @@ class Agent:
         )
         if current is None:
             raise AgentError("The target is no longer running on this node")
-        if current.guest_name != target.guest_name or (
-            target.guest_generation is not None
-            and current.guest_generation != target.guest_generation
+        if (
+            current.guest_name != target.guest_name
+            or (
+                target.guest_generation is not None
+                and current.guest_generation != target.guest_generation
+            )
+            or (
+                target.guest_identity is not None
+                and current.guest_identity != target.guest_identity
+            )
         ):
             raise AgentError(
                 "Guest identity or Proxmox configuration changed; check again before applying"
             )
+        if backup and (current.guest_identity is None or target.guest_identity is None):
+            raise AgentError("Guest identity could not be established")
+        if backup and current.guest_locked:
+            raise AgentError("The Proxmox guest configuration is locked")
         if target.kind == "docker" and backup:
-            configuration = replace(target, guest_name="", guest_generation=None)
+            configuration = replace(
+                target,
+                guest_name="",
+                guest_generation=None,
+                guest_identity=None,
+                guest_locked=False,
+            )
             if configuration not in configured_stacks(self.settings.stacks_file):
                 raise AgentError(
                     "The Compose configuration changed; check again before applying"
                 )
-        if backup and self.settings.max_backup_age is not None:
+        if backup and self.settings.require_verified_pbs:
+            if not self._pbs_policy_ok(self._pbs_info(current, self._pbs_scan())):
+                raise AgentError("The target has no eligible verified PBS backup")
+        elif backup and self.settings.max_backup_age is not None:
             ages = scan_backup_ages(self.settings.backup_dir)
             age = (ages or {}).get(target.guest)
             if age is None or age > self.settings.max_backup_age:
@@ -1457,7 +1652,12 @@ class Agent:
         try:
             self._verify_target(target, backup=True)
             if target.kind == "docker":
-                result = install_docker(target, plan, progress)
+                result = install_docker(
+                    target,
+                    plan,
+                    progress,
+                    lambda expected: self._capture_checkpoint(target, plan, expected),
+                )
             else:
                 if apt_plan(target) != plan:
                     raise AgentError("APT package plan changed after preflight")
@@ -1480,7 +1680,7 @@ class Agent:
         with self.lock:
             self._cached(target).update(available=False, inspection_state="unknown")
 
-    def _update_all(self, targets, progress):
+    def _update_all(self, targets, progress, expected=None):
         plans, outcomes = {}, {}
         failures = []
         units = 2 * len(targets)
@@ -1494,7 +1694,10 @@ class Agent:
         for index, target in enumerate(targets):
             try:
                 self._continue_job()
-                plans[target.route] = self._prepare_update(target, at_step(index))
+                prepared = self._prepare_update(target, at_step(index))
+                if expected is not None and prepared != expected[target.route]:
+                    raise AgentError("Update details changed since the approved plan")
+                plans[target.route] = prepared
             except AgentError as exc:
                 outcomes[target.route] = {"state": "failed", "error": str(exc)}
                 failures.append(target.route)
@@ -1518,13 +1721,102 @@ class Agent:
             except AgentError as exc:
                 outcomes[target.route] = {"state": "failed", "error": str(exc)}
                 failures.append(target.route)
+                if expected is not None:
+                    for remaining in targets[index - len(targets) + 1 :]:
+                        outcomes[remaining.route] = {
+                            "state": "skipped",
+                            "detail": "A planned target failed",
+                        }
+                    break
         progress("Recording batch results", 100)
         return {"targets": outcomes, "failed_targets": failures}
 
-    def _execute(self, action, route, targets, progress):
+    def _cluster_readiness(self):
+        try:
+            return cluster_readiness(self.settings.node_name, external)
+        except (AgentError, MaintenanceError, ValueError, KeyError) as exc:
+            raise AgentError("Proxmox cluster readiness could not be verified") from exc
+
+    def _capture_checkpoint(self, target, plan, expected):
+        checkpoint = None
+        try:
+            if target.guest_identity is not None:
+                checkpoint = self.rollback.capture(target, plan, expected)
+        except RollbackUnavailable:
+            LOGGER.info("No reliable rollback checkpoint could be captured")
+        with self.lock:
+            self.checkpoints.pop(target.route, None)
+            if checkpoint is not None:
+                self.checkpoints[target.route] = dict(
+                    checkpoint, target_identity=self._checkpoint_identity(target)
+                )
+        self._persist(require_storage=True)
+
+    def _apply_rollback(self, target, checkpoint_id, progress):
+        self._verify_target(target, backup=True)
+        checkpoint = self.checkpoints[target.route]
+        if checkpoint.get("id") != checkpoint_id:
+            raise AgentError("Rollback checkpoint changed")
+        try:
+            result = self.rollback.apply(target, checkpoint, progress)
+        except (RollbackError, AgentError) as exc:
+            self._invalidate(target)
+            raise AgentError(str(exc)) from exc
+        with self.lock:
+            self.checkpoints.pop(target.route, None)
+        self._persist(require_storage=True)
+        self._record_inspection(target, self._inspect(target))
+        return result
+
+    def _plan(self, targets, progress):
+        cluster = {"node": self.settings.node_name, "blockers": []}
+        if any(target.kind == "host" for target in targets):
+            cluster = self._cluster_readiness()
+        summaries = [
+            {"target": t.route, "name": t.name, "updates": self._cached(t)["updates"]}
+            for t in targets
+        ]
+        result = {
+            "targets": summaries,
+            "cluster": cluster,
+            "executable": False,
+            "inventory_generation": self.inventory_generation,
+        }
+        if cluster["blockers"]:
+            return result
+        plans = {}
+        for target, summary in zip(targets, summaries, strict=True):
+            self._continue_job()
+            plan = self._prepare_update(target, progress)
+            plans[target.route] = plan
+            summary["updates"] = len(plan.get("outdated", plan.get("packages", [])))
+            for key in ("packages", "outdated", "expected"):
+                if key in plan:
+                    summary[key] = plan[key]
+        if len(json.dumps(summaries).encode()) > 1_000_000:
+            raise AgentError("The plan is too large to review. Select fewer targets.")
+        identifier = uuid.uuid4().hex
+        with self.lock:
+            self.plans = {
+                identifier: (
+                    time.monotonic() + 900,
+                    self.inventory_generation,
+                    targets,
+                    plans,
+                )
+            }
+        return dict(result, plan_id=identifier, executable=True)
+
+    def _execute(self, action, route, targets, progress, payload=None):
         self._continue_job()
         if action == "check":
             return self._check(progress)
+        if action == "plan":
+            return self._plan(targets, progress)
+        if action == "execute-plan":
+            return self._update_all(targets, progress, expected=payload)
+        if action == "rollback":
+            return self._apply_rollback(targets[0], payload, progress)
         if action == "update" and route == "all":
             return self._update_all(targets, progress)
         target = targets[0]
@@ -1537,7 +1829,7 @@ class Agent:
             self._invalidate(target)
         return result
 
-    def _worker(self, identifier, action, targets):
+    def _worker(self, identifier, action, targets, payload=None):
         def progress(detail, percentage=None):
             with self.lock:
                 self.jobs[identifier].update(
@@ -1552,7 +1844,11 @@ class Agent:
         result = None
         error = None
         try:
-            result = self._execute(action, route, targets, progress)
+            result = (
+                self._execute(action, route, targets, progress)
+                if payload is None
+                else self._execute(action, route, targets, progress, payload)
+            )
             if isinstance(result, dict):
                 if result.get("failed_targets"):
                     error = "One or more targets failed"
@@ -1588,7 +1884,17 @@ class Agent:
                 self.active_id = None
                 self.idle.set()
 
-    def queue(self, action, route, *, selection=None, inventory_generation=None):
+    def queue(
+        self,
+        action,
+        route,
+        *,
+        selection=None,
+        inventory_generation=None,
+        chosen=None,
+        checkpoint=None,
+    ):
+        payload = None
         with self.lock:
             if self.closing:
                 raise RequestError(503, "Agent is shutting down")
@@ -1601,6 +1907,44 @@ class Agent:
                 )
             if action == "check":
                 targets = []
+            elif action == "plan":
+                if (
+                    not chosen
+                    or len(set(chosen)) != len(chosen)
+                    or ("host" in chosen and len(chosen) != 1)
+                ):
+                    raise RequestError(
+                        422, "Select distinct targets, or select the host on its own"
+                    )
+                targets = [self.targets.get(name) for name in chosen]
+                for target in targets:
+                    if target is None:
+                        raise RequestError(404, "Unknown maintenance target")
+                    info = self._decorate(
+                        self._cached(target), target, maintenance=True
+                    )
+                    if not info["can_update"] or not info["update_available"]:
+                        raise RequestError(
+                            409, "A selected target is no longer eligible"
+                        )
+            elif action == "execute-plan":
+                plan = self.plans.get(route)
+                if (
+                    plan is None
+                    or plan[0] <= time.monotonic()
+                    or plan[1] != inventory_generation
+                ):
+                    raise RequestError(409, "The maintenance plan expired or was used")
+                _, _, targets, payload = plan
+                for target in targets:
+                    info = self._decorate(
+                        self._cached(target), target, maintenance=True
+                    )
+                    if not info["can_update"] or not info["update_available"]:
+                        raise RequestError(
+                            409, "A planned target is no longer eligible"
+                        )
+                del self.plans[route]
             elif action == "update" and route == "all":
                 targets = [
                     target
@@ -1614,6 +1958,10 @@ class Agent:
                 ]
                 if not targets:
                     raise RequestError(409, "No fresh and eligible updates available")
+                if len(targets) > 1 and any(
+                    target.kind == "host" for target in targets
+                ):
+                    raise RequestError(409, "Plan host maintenance separately")
                 names = "\n".join(sorted(target.route for target in targets))
                 fingerprint = hashlib.sha256(names.encode()).hexdigest()
                 if (
@@ -1631,7 +1979,14 @@ class Agent:
                         404, "Unknown target; check the current Proxmox inventory"
                     )
                 info = self._decorate(self._cached(target), target, maintenance=True)
-                if not info[f"can_{action}"]:
+                if action == "rollback":
+                    if (
+                        not checkpoint
+                        or info.get("rollback", {}).get("id") != checkpoint
+                    ):
+                        raise RequestError(409, "No matching rollback checkpoint")
+                    payload = checkpoint
+                elif not info[f"can_{action}"]:
                     raise RequestError(
                         409,
                         "Target is unavailable, stale or not approved for this operation",
@@ -1654,7 +2009,9 @@ class Agent:
             self.active_id = identifier
             self.idle.clear()
         worker = threading.Thread(
-            target=self._worker, args=(identifier, action, targets), daemon=True
+            target=self._worker,
+            args=(identifier, action, targets, payload),
+            daemon=True,
         )
         try:
             self._persist(require_storage=True)
@@ -1756,14 +2113,25 @@ class Handler(BaseHTTPRequestHandler):
             action, target = "check", "all"
         elif route in {("update", "host"), ("update", "all"), ("preview", "host")}:
             action, target = route
+        elif route == ("plan",):
+            action, target = "plan", "all"
+        elif (
+            len(route) == 2
+            and route[0] == "execute-plan"
+            and re.fullmatch(r"[a-f0-9]{32}", route[1])
+        ):
+            action, target = route
         elif len(route) == 3:
             action, kind, identifier = route
-            if action not in {"update", "preview", "reboot"} or kind not in KINDS:
+            if (
+                action not in {"update", "preview", "reboot", "rollback"}
+                or kind not in KINDS
+            ):
                 return self._send(404, {"error": "Unknown route"})
             if kind == "docker":
                 if action == "reboot" or not valid_stack_id(identifier):
                     return self._send(404, {"error": "Unknown route"})
-            elif not valid_guest_id(identifier):
+            elif action == "rollback" or not valid_guest_id(identifier):
                 return self._send(404, {"error": "Unknown guest"})
             target = f"{kind}/{identifier}"
         else:
@@ -1772,12 +2140,25 @@ class Handler(BaseHTTPRequestHandler):
         selection = selections[0] if len(selections) == 1 else None
         generations = self.headers.get_all("X-Inventory-Generation", [])
         generation = generations[0] if len(generations) == 1 else None
+        chosen = None
+        checkpoints = self.headers.get_all("X-Rollback-Checkpoint", [])
+        if action == "plan":
+            encoded = self.headers.get_all("X-Maintenance-Targets", [])
+            if len(encoded) != 1 or len(encoded[0]) > 4096:
+                return self._send(422, {"error": "Select maintenance targets"})
+            chosen = [unquote(value) for value in encoded[0].split(",")]
+            if len(chosen) > 64:
+                return self._send(
+                    422, {"error": "Select at most 64 maintenance targets"}
+                )
         try:
             identifier = self.server.agent.queue(
                 action,
                 target,
                 selection=selection,
                 inventory_generation=generation,
+                chosen=chosen,
+                checkpoint=checkpoints[0] if len(checkpoints) == 1 else None,
             )
         except RequestError as exc:
             return self._send(exc.status, {"error": str(exc)})

@@ -423,3 +423,91 @@ def test_native_update_disallows_reassigned_guest_during_loaded_entry(status):
     status["lxcs"]["101"] = {**guest, "name": "Different guest"}
     assert not entity.available
     assert UpdateEntityFeature.INSTALL not in entity.supported_features
+
+
+def test_client_encodes_selected_maintenance_targets_and_routes():
+    session = Mock()
+    session.request.return_value = JsonResponse(202, {"job_id": "job-1"})
+    client = AgentClient(session, "https://agent.example.test", "test-key")
+    generation = "a" * 32
+
+    with pytest.raises(ValueError):
+        asyncio.run(
+            client.start(
+                "plan",
+                expected_targets=["host", "lxc/101"],
+                inventory_generation=generation,
+            )
+        )
+    session.request.assert_not_called()
+
+    asyncio.run(
+        client.start(
+            "plan",
+            expected_targets=["docker/name, with spaces", "lxc/101"],
+            inventory_generation=generation,
+        )
+    )
+    call_args = session.request.call_args
+    assert call_args.args[1].path == "/plan"
+    assert call_args.kwargs["headers"]["X-Maintenance-Targets"] == (
+        "docker%2Fname%2C%20with%20spaces,lxc%2F101"
+    )
+    assert call_args.kwargs["headers"]["X-Inventory-Generation"] == generation
+
+    plan_id = "b" * 32
+    asyncio.run(client.start("execute-plan", plan_id, inventory_generation=generation))
+    assert session.request.call_args.args[1].path == f"/execute-plan/{plan_id}"
+
+    asyncio.run(
+        client.start(
+            "rollback",
+            "docker/name, with spaces",
+            inventory_generation=generation,
+            checkpoint_id="checkpoint-id",
+        )
+    )
+    call_args = session.request.call_args
+    assert call_args.args[1].path == "/rollback/docker/name, with spaces"
+    assert call_args.kwargs["headers"]["X-Rollback-Checkpoint"] == "checkpoint-id"
+
+
+def test_websocket_passes_only_the_current_rollback_checkpoint(status):
+    status["docker"]["sample"] = {
+        **status["host"],
+        "available": False,
+        "error": "Post-update health failed",
+        "rollback": {"id": "current-checkpoint", "created_at": "2026-12-26T17:00:00Z"},
+    }
+    coordinator = SimpleNamespace(
+        data=status,
+        last_update_success=True,
+        client=SimpleNamespace(start=AsyncMock(return_value="job-1")),
+        async_request_refresh=AsyncMock(),
+    )
+    connection = Mock()
+    params = {
+        "id": 1,
+        "entry_id": "entry-1",
+        "action": "rollback",
+        "target": "docker/sample",
+        "inventory_generation": status["inventory_generation"],
+        "checkpoint_id": "old-checkpoint",
+    }
+    with patch(
+        "custom_components.proxmox_updates.websocket._entry",
+        return_value=SimpleNamespace(runtime_data=coordinator),
+    ):
+        asyncio.run(unwrap(_ws_action)(Mock(), connection, params))
+        assert connection.send_error.call_args.args[1] == "conflict"
+        coordinator.client.start.assert_not_awaited()
+
+        params["checkpoint_id"] = "current-checkpoint"
+        asyncio.run(unwrap(_ws_action)(Mock(), connection, params))
+        coordinator.client.start.assert_awaited_once_with(
+            "rollback",
+            "docker/sample",
+            expected_targets=None,
+            inventory_generation=status["inventory_generation"],
+            checkpoint_id="current-checkpoint",
+        )

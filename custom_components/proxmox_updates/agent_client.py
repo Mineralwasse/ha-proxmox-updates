@@ -10,6 +10,7 @@ import json
 import math
 import re
 from typing import Any, Literal, NotRequired, TypeGuard, TypedDict
+from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
@@ -17,7 +18,18 @@ from yarl import URL
 from .const import API_VERSION
 
 TargetKind = Literal["host", "lxc", "vm", "docker"]
-Action = Literal["check", "update", "reboot", "preview"]
+Action = Literal[
+    "check", "update", "reboot", "preview", "plan", "execute-plan", "rollback"
+]
+JOB_ACTIONS = {
+    "check",
+    "update",
+    "reboot",
+    "preview",
+    "plan",
+    "execute-plan",
+    "rollback",
+}
 TARGET_COLLECTIONS: dict[TargetKind, str] = {
     "lxc": "lxcs",
     "vm": "vms",
@@ -28,6 +40,24 @@ _GUEST_ID = re.compile(r"[1-9][0-9]{2,8}\Z")
 _INVENTORY_GENERATION = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _REQUEST_TIMEOUT = ClientTimeout(total=15)
+MAX_MAINTENANCE_TARGETS = 64
+
+
+class PbsBackup(TypedDict, total=False):
+    state: str
+    verified: bool | None
+    age_days: float | None
+    storage: str | None
+    detail: str | None
+    identity: str | None
+    storage_identity: str | None
+    snapshot: str | None
+    verification: str
+
+
+class RollbackCheckpoint(TypedDict, total=False):
+    id: str
+    created_at: str
 
 
 class TargetStatus(TypedDict):
@@ -59,12 +89,15 @@ class TargetStatus(TypedDict):
     reboot_required: NotRequired[bool]
     disk_pct: NotRequired[float | None]
     ram_pct: NotRequired[float | None]
+    pbs_backup: NotRequired[PbsBackup | None]
+    rollback: NotRequired[RollbackCheckpoint | None]
 
 
 class AgentCapabilities(TypedDict):
     """Actions permitted by the configured API key."""
 
     maintenance: bool
+    maintenance_plan: NotRequired[bool]
 
 
 class AgentStatus(TypedDict):
@@ -184,6 +217,10 @@ def action_route(action: Action, target: str | None) -> str | None:
     """Build only supported API routes."""
     if action == "check":
         return "/check" if target is None else None
+    if action == "plan":
+        return "/plan" if target is None else None
+    if action == "execute-plan":
+        return f"/execute-plan/{target}" if valid_inventory_generation(target) else None
     if action == "update" and target == "all":
         return "/update/all"
     parsed = split_target(target) if target else None
@@ -191,13 +228,20 @@ def action_route(action: Action, target: str | None) -> str | None:
         return None
     if action == "reboot" and parsed[0] not in {"lxc", "vm"}:
         return None
+    if action == "rollback":
+        return f"/rollback/{target}" if parsed[0] == "docker" else None
     if action not in {"update", "reboot", "preview"}:
         return None
     return f"/{action}/{target}"
 
 
-def update_selection_digest(targets: list[str] | None) -> str:
-    """Bind the final batch to the exact list that the administrator approved."""
+def valid_operation_id(value: object) -> TypeGuard[str]:
+    """Validate an opaque agent-issued operation ID."""
+    return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+
+
+def selected_targets(targets: list[str] | None) -> list[str]:
+    """Validate an explicit list of distinct individual targets."""
     if (
         not targets
         or len(set(targets)) != len(targets)
@@ -206,7 +250,12 @@ def update_selection_digest(targets: list[str] | None) -> str:
         raise ValueError(
             "Confirm a non-empty, unique list of individual update targets"
         )
-    return sha256("\n".join(sorted(targets)).encode()).hexdigest()
+    return targets
+
+
+def update_selection_digest(targets: list[str] | None) -> str:
+    """Bind the final batch to the exact list that the administrator approved."""
+    return sha256("\n".join(sorted(selected_targets(targets))).encode()).hexdigest()
 
 
 def get_target(status: AgentStatus, target: str) -> TargetStatus | None:
@@ -265,6 +314,8 @@ def _number_or_none(value: object) -> bool:
 def _target_valid(value: object) -> bool:
     if not isinstance(value, dict):
         return False
+    backup = value.get("pbs_backup")
+    checkpoint = value.get("rollback")
     return (
         all(
             type(value.get(key)) is bool
@@ -283,6 +334,29 @@ def _target_valid(value: object) -> bool:
         and "backup_age_days" in value
         and _number_or_none(value["backup_age_days"])
         and ("reason" not in value or _text_or_none(value["reason"]))
+        and (
+            backup is None
+            or (
+                isinstance(backup, dict)
+                and isinstance(backup.get("state"), str)
+                and (backup.get("verified") is None or type(backup["verified"]) is bool)
+                and _number_or_none(backup.get("age_days"))
+                and _text_or_none(backup.get("storage"))
+                and _text_or_none(backup.get("detail"))
+                and _text_or_none(backup.get("identity"))
+                and _text_or_none(backup.get("storage_identity"))
+                and _text_or_none(backup.get("snapshot"))
+                and _text_or_none(backup.get("verification"))
+            )
+        )
+        and (
+            checkpoint is None
+            or (
+                isinstance(checkpoint, dict)
+                and valid_operation_id(checkpoint.get("id"))
+                and _text_or_none(checkpoint.get("created_at"))
+            )
+        )
         and (
             "inspection_state" not in value
             or value["inspection_state"]
@@ -399,6 +473,7 @@ class AgentClient:
         *,
         expected_targets: list[str] | None = None,
         inventory_generation: str | None = None,
+        checkpoint_id: str | None = None,
     ) -> str:
         """Request one supported operation and return its job ID."""
         path = action_route(action, target)
@@ -413,8 +488,26 @@ class AgentClient:
             headers["X-Inventory-Generation"] = inventory_generation
         if action == "update" and target == "all":
             headers["X-Update-Selection"] = update_selection_digest(expected_targets)
+        elif action == "plan":
+            targets = selected_targets(expected_targets)
+            encoded = ",".join(quote(item, safe="") for item in targets)
+            if (
+                len(targets) > MAX_MAINTENANCE_TARGETS
+                or len(encoded) > 4096
+                or ("host" in targets and len(targets) != 1)
+            ):
+                raise ValueError(
+                    "Select up to 64 targets and plan host maintenance separately"
+                )
+            headers["X-Maintenance-Targets"] = encoded
         elif expected_targets is not None:
             raise ValueError("The operation does not support a batch target selection")
+        if action == "rollback":
+            if not valid_operation_id(checkpoint_id):
+                raise ValueError("Confirm a valid rollback checkpoint")
+            headers["X-Rollback-Checkpoint"] = checkpoint_id
+        elif checkpoint_id is not None:
+            raise ValueError("The operation does not support a rollback checkpoint")
         result = await self._request("POST", path, 202, extra_headers=headers)
         job_id = result.get("job_id")
         if not isinstance(job_id, str) or not _SAFE_ID.fullmatch(job_id):
@@ -431,7 +524,7 @@ class AgentClient:
             or result.get("state") not in {"queued", "running", "succeeded", "failed"}
             or not isinstance(result.get("detail"), str)
             or not isinstance(result.get("target"), str)
-            or result.get("action") not in {"check", "update", "reboot", "preview"}
+            or result.get("action") not in JOB_ACTIONS
             or "error" not in result
             or not _text_or_none(result["error"])
             or "progress" not in result

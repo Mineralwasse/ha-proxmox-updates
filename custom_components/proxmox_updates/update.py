@@ -38,6 +38,7 @@ _ATTRIBUTES = (
     "containers_running",
     "containers_total",
     "backup_age_days",
+    "pbs_backup",
 )
 
 

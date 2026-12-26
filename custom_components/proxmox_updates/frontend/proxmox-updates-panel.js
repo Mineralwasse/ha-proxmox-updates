@@ -1,5 +1,6 @@
 const POLL_IDLE_MS = 15_000;
 const POLL_ACTIVE_MS = 3_000;
+const MAX_MAINTENANCE_TARGETS = 64;
 const TARGET_GROUPS = [
   ["host", "Proxmox Host", null],
   ["lxc", "LXC-Container", "lxcs"],
@@ -11,6 +12,9 @@ const ACTION_LABELS = {
   update: "Aktualisierung",
   reboot: "Neustart",
   preview: "Update-Vorschau",
+  plan: "Wartungsplan",
+  "execute-plan": "Geplante Wartung",
+  rollback: "Image-Rollback",
 };
 const JOB_LABELS = {
   sending: "Wird angefragt",
@@ -120,6 +124,18 @@ function backupAge(days, state) {
   return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(days)} Tage`;
 }
 
+function pbsBackupLabel(backup) {
+  if (!backup) return null;
+  const states = {
+    verified: "verifiziert", failed: "Verifikation fehlgeschlagen", unverified: "nicht verifiziert",
+    unconfirmed: "Zuordnung fehlt", mismatch: "Zuordnung stimmt nicht überein",
+    missing: "kein passender Snapshot", unavailable: "nicht verfügbar",
+  };
+  const state = Object.hasOwn(states, backup.state) ? states[backup.state] : "Status unbekannt";
+  const components = [backup.storage, backup.age_days != null ? backupAge(backup.age_days) : null, state];
+  return `PBS: ${components.filter(Boolean).join(" · ")}`;
+}
+
 function formatDate(value) {
   if (!value) return "noch keine";
   const date = new Date(value);
@@ -208,6 +224,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this._nodes = [];
     this._selectedEntry = null;
     this._jobs = new Map();
+    this._maintenanceSelections = new Map();
     this._filter = "all";
     this._search = "";
     this._epoch = 0;
@@ -317,6 +334,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         for (const entryId of this._jobs.keys()) {
           if (!entries.has(entryId)) this._jobs.delete(entryId);
         }
+        for (const entryId of this._maintenanceSelections.keys()) {
+          if (!entries.has(entryId)) this._maintenanceSelections.delete(entryId);
+        }
         for (const {entry_id, online, status} of this._nodes) {
           const id = status?.active_job;
           const job = this._jobs.get(entry_id);
@@ -368,11 +388,27 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       jobActive(this._jobs.get(node?.entry_id));
   }
 
-  async _start(entryId, action, target, label, {confirmation, expectedTargets, inventoryGeneration} = {}) {
+  _selectedTargets(node) {
+    const selection = this._maintenanceSelections.get(node?.entry_id);
+    return selection && selection.generation === node?.status?.inventory_generation ? selection.targets : [];
+  }
+
+  _toggleTarget(node, target) {
+    const selected = this._selectedTargets(node);
+    let targets;
+    if (selected.includes(target)) targets = selected.filter((item) => item !== target);
+    else if (target === "host") targets = [target];
+    else targets = [...selected.filter((item) => item !== "host"), target];
+    if (targets.length > MAX_MAINTENANCE_TARGETS) return;
+    this._maintenanceSelections.set(node.entry_id, {generation: node.status.inventory_generation, targets});
+    this._render();
+  }
+
+  async _start(entryId, action, target, label, {confirmation, expectedTargets, inventoryGeneration, checkpointId} = {}) {
     const node = this._nodes.find(({entry_id}) => entry_id === entryId);
     if (!this._canMaintain(node) || this._nodeBusy(node)) return;
     if (confirmation && !window.confirm(confirmation)) return;
-    const pending = {action, target, label, state: "sending"};
+    const pending = {action, target, label, inventoryGeneration, state: "sending"};
     this._jobs.set(entryId, pending);
     this._render();
     try {
@@ -380,6 +416,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       if (target) fields.target = target;
       if (expectedTargets) fields.expected_targets = expectedTargets;
       if (inventoryGeneration) fields.inventory_generation = inventoryGeneration;
+      if (checkpointId) fields.checkpoint_id = checkpointId;
       const response = await this._call("action", fields);
       if (typeof response?.job_id !== "string" || !response.job_id) throw new Error();
       this._jobs.set(entryId, {...pending, id: response.job_id, state: "queued"});
@@ -428,9 +465,12 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       info.stale === false && !info.error && info.update_available === true && info.can_update === true);
     const canMaintain = this._canMaintain(node);
     const busy = Boolean(this._nodeBusy(node));
-    const canBatch = actionable.length > 0 && status?.capabilities?.bulk_update !== false;
+    const canPlan = status?.capabilities?.maintenance_plan === true;
+    const canBatch = actionable.length > 0 && !canPlan && status?.capabilities?.bulk_update !== false;
+    const selectedTargets = this._selectedTargets(node);
+    const plannedTargets = actionable.filter(({id}) => selectedTargets.includes(id));
     const key = JSON.stringify([node?.entry_id, node?.online, state, status?.inventory_generation, status?.host?.reboot_required,
-      Boolean(status), canMaintain, busy, canBatch, actionable.map(({id, name}) => [id, name])]);
+      Boolean(status), canMaintain, busy, canBatch, canPlan, selectedTargets, actionable.map(({id, name}) => [id, name])]);
     if (key === this._actionsKey) return;
     this._actionsKey = key;
     const actions = [badge(...state)];
@@ -440,6 +480,14 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       const check = button("Jetzt prüfen", () => this._start(entryId, "check", null, "Update-Prüfung"));
       check.disabled = busy;
       actions.push(check);
+      if (canPlan) {
+        const plan = button(`Wartung planen (${plannedTargets.length})`, () =>
+          this._start(entryId, "plan", null, "Wartungsplan", {
+            expectedTargets: plannedTargets.map(({id}) => id), inventoryGeneration: status.inventory_generation,
+          }), true);
+        plan.disabled = busy || !plannedTargets.length;
+        actions.push(plan);
+      }
       if (canBatch) {
         const updateAll = button(`Alle freigegebenen Updates (${actionable.length})`, () => {
           const names = actionable.map(({name}) => name).join(", ");
@@ -461,7 +509,8 @@ class ProxmoxUpdatesPanel extends HTMLElement {
   _renderJob(node) {
     const job = this._jobs.get(node?.entry_id);
     const status = node?.status;
-    const key = JSON.stringify([node?.entry_id, node?.online, job, status?.checking, status?.updating,
+    const key = JSON.stringify([node?.entry_id, node?.online, job, status?.inventory_generation,
+      this._canMaintain(node), Boolean(this._nodeBusy(node)), status?.checking, status?.updating,
       status?.progress, status?.progress_text]);
     if (this._jobKey === key) return;
     this._jobKey = key;
@@ -480,9 +529,30 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       }
       if (job.result && typeof job.result === "object") {
         const details = element("details");
-        details.open = job.action === "preview";
+        details.open = job.action === "preview" || job.action === "plan";
         details.append(element("summary", "Auftragsdetails"), element("pre", JSON.stringify(job.result, null, 2)));
         box.append(details);
+      }
+      if (job.action === "plan" && job.state === "succeeded") {
+        const {targets, cluster, plan_id: planId, inventory_generation: generation, executable} = job.result || {};
+        const reviewedGeneration = generation || job.inventoryGeneration;
+        const names = Array.isArray(targets) ? targets.map(({name, target}) =>
+          name && name !== target ? `${name} (${target})` : target).join(", ") : "";
+        if (names) box.append(element("p", `Geprüfte Ziele: ${names}`, "sub"));
+        if (Array.isArray(cluster?.blockers) && cluster.blockers.length) {
+          const blockers = element("ul", undefined, "notice");
+          blockers.append(...cluster.blockers.map((reason) => element("li", reason)));
+          box.append(blockers);
+        }
+        if (planId && executable === true && reviewedGeneration === status?.inventory_generation && this._canMaintain(node)) {
+          const execute = button("Wartungsplan ausführen", () => this._start(node.entry_id, "execute-plan", planId,
+            "Geplante Wartung", {confirmation: `Wartungsplan für ${names || "die geprüften Ziele"} jetzt ausführen?`,
+              inventoryGeneration: reviewedGeneration}), true);
+          execute.disabled = Boolean(this._nodeBusy(node));
+          box.append(execute);
+        } else {
+          box.append(element("p", "Der Wartungsplan ist gesperrt oder muss neu erstellt werden.", "notice"));
+        }
       }
     } else if (node?.online) {
       const phase = status.progress_text || (status.checking ? "Prüfung läuft" : "Wartungsauftrag läuft");
@@ -494,6 +564,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
   _renderCards(node = this._node(), targets = targetList(node?.status)) {
     const key = JSON.stringify([node?.entry_id, node?.online, node?.status?.last_check,
       node?.status?.inventory_generation, node?.status?.stale,
+      node?.status?.capabilities?.maintenance_plan, this._selectedTargets(node),
       this._canMaintain(node), Boolean(this._nodeBusy(node)), this._filter, this._search, targets]);
     if (key === this._cardsKey) return;
     this._cardsKey = key;
@@ -552,12 +623,25 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       versions.length ? versions.join(" → ") : null, containers,
       info.reboot_required ? "Neustart nötig" : null,
       kind === "docker" && info.approved === false ? "Freigabe erforderlich" : null,
-      kind === "host" ? null : `Backup: ${backupAge(info.backup_age_days, info.backup_state)}`,
+      kind === "host" ? null : `${info.pbs_backup ? "Lokales Backup" : "Backup"}: ${backupAge(info.backup_age_days, info.backup_state)}`,
+      pbsBackupLabel(info.pbs_backup),
     ].filter(Boolean);
     if (facts.length) {
       const pills = element("div", undefined, "pills");
       pills.append(...facts.map((fact) => element("span", fact, "pill")));
       card.append(pills);
+    }
+    const backup = info.pbs_backup;
+    if (backup?.detail) card.append(element("p", backup.detail, "sub"));
+    if (backup?.identity || backup?.storage_identity || backup?.snapshot) {
+      const details = element("details");
+      const fields = [
+        backup.identity && `Gast-ID: ${backup.identity}`,
+        backup.storage_identity && `Speicher-ID: ${backup.storage_identity}`,
+        backup.snapshot && `Snapshot: ${backup.snapshot}`,
+      ];
+      details.append(element("summary", "PBS-Nachweis"), element("pre", fields.filter(Boolean).join("\n")));
+      card.append(details);
     }
     for (const metric of [meter("Speicherplatz", info.disk_pct, info.disk_text), meter("RAM", info.ram_pct, info.ram_text)]) {
       if (metric) card.append(metric);
@@ -580,11 +664,21 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         actions.append(preview);
       }
       if (info.update_available && info.can_update === true) {
-        const update = button("Aktualisieren", () => this._start(entryId, "update", id, name, {
-          confirmation: `${name} aktualisieren?`, inventoryGeneration,
-        }), true);
-        update.disabled = Boolean(busy);
-        actions.append(update);
+        const canPlan = node.status.capabilities?.maintenance_plan === true;
+        if (canPlan) {
+          const selected = this._selectedTargets(node).includes(id);
+          const select = button(selected ? "Aus Plan entfernen" : "Für Wartung auswählen", () => this._toggleTarget(node, id));
+          select.setAttribute("aria-pressed", String(selected));
+          select.disabled = Boolean(busy);
+          actions.append(select);
+        }
+        if (kind !== "host" || !canPlan) {
+          const update = button("Aktualisieren", () => this._start(entryId, "update", id, name, {
+            confirmation: `${name} aktualisieren?`, inventoryGeneration,
+          }), true);
+          update.disabled = Boolean(busy);
+          actions.append(update);
+        }
       }
       if (kind !== "host" && info.can_reboot === true) {
         const reboot = button("Neu starten", () => this._start(entryId, "reboot", id, name, {
@@ -593,6 +687,16 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         reboot.disabled = Boolean(busy);
         actions.append(reboot);
       }
+    }
+    if (kind === "docker" && this._canMaintain(node) && checked && info.rollback?.id) {
+      const {id: checkpointId, created_at: createdAt} = info.rollback;
+      const rollback = button("Vorherige Images wiederherstellen", () =>
+        this._start(node.entry_id, "rollback", id, name, {
+          checkpointId, inventoryGeneration: node.status.inventory_generation,
+          confirmation: `Vorherige Images für ${name} wiederherstellen (${formatDate(createdAt)})?`,
+        }));
+      rollback.disabled = Boolean(this._nodeBusy(node));
+      actions.append(rollback);
     }
     const releaseUrl = safeReleaseUrl(info.release_url);
     if (releaseUrl) {

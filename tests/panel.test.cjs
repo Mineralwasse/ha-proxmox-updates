@@ -274,3 +274,66 @@ test("follows an existing job after reload and reports a forgotten result as unk
   assert.match(text(panel.shadowRoot), /Ergebnis unbekannt/);
   assert.equal(getButton(panel.shadowRoot, "Jetzt prüfen").disabled, false);
 });
+
+test("binds a reviewed maintenance plan to selected targets and explicit execution", async () => {
+  const update = target({update_available: true, updates: 2, can_update: true});
+  const fixture = node("pve", {
+    capabilities: {maintenance: true, maintenance_plan: true},
+    lxcs: {100: {...update, name: "One"}, 101: {...update, name: "Two"}},
+  });
+  const {panel, messages, confirmationCount} = panelFixture((message) => {
+    if (message.type.endsWith("/status")) return {nodes: [fixture]};
+    if (message.type.endsWith("/job")) return {
+      id: "job-plan", action: "plan", state: "succeeded", result: {
+        plan_id: "approved-plan", executable: true, inventory_generation: "inventory-for-pve",
+        targets: [{target: "lxc/101", name: "Two", updates: 2}], cluster: {quorate: true},
+      },
+    };
+    return {job_id: "job-plan"};
+  });
+  await panel._poll();
+  assert.doesNotMatch(text(panel.shadowRoot), /Alle freigegebenen Updates/);
+  const [, two] = find(panel.shadowRoot, (item) => item.tagName === "button" &&
+    item.textContent === "Für Wartung auswählen");
+  two.handlers.get("click")();
+  await getButton(panel.shadowRoot, "Wartung planen (1)").handlers.get("click")();
+  assert.equal(confirmationCount(), 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(messages[1])), {
+    type: "proxmox_updates/action", entry_id: "pve", action: "plan",
+    expected_targets: ["lxc/101"], inventory_generation: "inventory-for-pve",
+  });
+  await panel._poll();
+  assert.match(text(panel.shadowRoot), /Geprüfte Ziele: Two/);
+  await getButton(panel.shadowRoot, "Wartungsplan ausführen").handlers.get("click")();
+  assert.equal(confirmationCount(), 1);
+  assert.deepEqual(messages.at(-1), {
+    type: "proxmox_updates/action", entry_id: "pve", action: "execute-plan",
+    target: "approved-plan", inventory_generation: "inventory-for-pve",
+  });
+});
+
+test("shows separate backup evidence and confirms the displayed rollback checkpoint", async () => {
+  const fixture = node("pve", {
+    docker: {demo: target({
+      available: false, error: "Healthcheck failed",
+      backup_age_days: 1, pbs_backup: {
+        state: "verified", verified: true, age_days: 2, storage: "pbs-test",
+        identity: "guest-evidence", storage_identity: "storage-evidence", snapshot: "pbs-test:backup/ct/100/fixture",
+      },
+      rollback: {id: "stored-checkpoint", created_at: "2026-12-26T17:00:00Z"},
+    })},
+  });
+  const {panel, messages, confirmationCount} = panelFixture((message) =>
+    message.type.endsWith("/status") ? {nodes: [fixture]} : {job_id: "rollback-job"}
+  );
+  await panel._poll();
+  assert.match(text(panel.shadowRoot), /Lokales Backup/);
+  assert.match(text(panel.shadowRoot), /PBS: pbs-test.*verifiziert/);
+  assert.match(text(panel.shadowRoot), /Gast-ID: guest-evidence.*Speicher-ID: storage-evidence.*Snapshot:/s);
+  await getButton(panel.shadowRoot, "Vorherige Images wiederherstellen").handlers.get("click")();
+  assert.equal(confirmationCount(), 1);
+  assert.deepEqual(messages.at(-1), {
+    type: "proxmox_updates/action", entry_id: "pve", action: "rollback",
+    target: "docker/demo", inventory_generation: "inventory-for-pve", checkpoint_id: "stored-checkpoint",
+  });
+});

@@ -220,8 +220,10 @@ def install(args):
         raise InstallError("Run the installer as root on the Proxmox node")
     if not shutil.which("pveversion"):
         raise InstallError("This installer requires a Proxmox VE node")
-    agent = Path(__file__).with_name("agent.py").read_bytes()
-    parse(agent, filename="agent.py")
+    files = {}
+    for name in ("agent.py", "maintenance.py", "pbs.py", "compose_rollback.py"):
+        files[name] = Path(__file__).with_name(name).read_bytes()
+        parse(files[name], filename=name)
     manifest = json.loads((SOURCE_ROOT / "custom_components/proxmox_updates/manifest.json").read_bytes())
     version = manifest.get("version") if isinstance(manifest, dict) else None
     if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
@@ -230,10 +232,10 @@ def install(args):
     prepare_directory(STATE_DIR)
     with (INSTALL_DIR / ".install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        install_locked(args, agent, version)
+        install_locked(args, files, version)
 
 
-def install_locked(args, agent, version):
+def install_locked(args, sources, version):
     env_path = INSTALL_DIR / ".env"
     old_env = read_managed_file(env_path)
     old_settings = parse_settings(old_env or b"")
@@ -261,7 +263,7 @@ def install_locked(args, agent, version):
         require_idle(old_url, old_settings.get("API_TOKEN"))
 
     files = {
-        INSTALL_DIR / "agent.py": (agent, 0o600),
+        **{INSTALL_DIR / name: (content, 0o600) for name, content in sources.items()},
         env_path: (new_env, 0o600),
         UNIT: (SERVICE, 0o644),
     }

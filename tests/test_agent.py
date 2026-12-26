@@ -20,6 +20,7 @@ MODULE = Path(__file__).resolve().parents[1] / "proxmox-agent" / "agent.py"
 SPEC = spec_from_file_location("pve_update_agent", MODULE)
 agent = module_from_spec(SPEC)
 sys.modules[SPEC.name] = agent
+sys.path.insert(0, str(MODULE.parent))
 SPEC.loader.exec_module(agent)
 
 BASE_ENV = {
@@ -35,6 +36,25 @@ DOCKER = agent.Target(
 
 
 class SettingsTests(unittest.TestCase):
+    def test_guest_identity_survives_backup_lock_and_snapshot_metadata(self):
+        base = "hostname: sample\nrootfs: local:sample-volume\n"
+        identity, locked = agent.guest_config_identity("lxc", "101", base)
+        changed = (
+            "lock: backup\nparent: snapshot\n"
+            + base
+            + "[snapshot]\nrootfs: local:historical"
+        )
+        self.assertEqual(
+            agent.guest_config_identity("lxc", "101", changed), (identity, True)
+        )
+        self.assertFalse(locked)
+        self.assertNotEqual(
+            agent.guest_config_identity(
+                "lxc", "101", base.replace("sample-volume", "replacement")
+            )[0],
+            identity,
+        )
+
     def test_requires_distinct_authentication_keys_and_tls_for_non_loopback(self):
         for overrides in (
             {"API_TOKEN": ""},
@@ -192,6 +212,7 @@ Remv unused [1.0]
             (
                 "env",
                 "COMPOSE_PROFILES=tools",
+                "COMPOSE_REMOVE_ORPHANS=false",
                 "docker",
                 "compose",
                 "--project-directory",

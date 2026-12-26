@@ -22,7 +22,35 @@ Back up Home Assistant before upgrading. Keep the dated `.bak.*` files created b
 - **Host maintenance:** PVE host updates have a separate `ALLOW_HOST_UPDATES=true` opt-in. The agent reports PVE updates and can preview the package plan before that opt-in. Manage PVE node reboot and cluster maintenance through Proxmox.
 - **Docker Compose:** The agent discovers stack candidates in `/opt`, `/srv`, `/root` and `/home` on running LXCs. Monitoring registry digests requires Docker Compose and Buildx in the guest. Add a stack to `/opt/pve-update-agent/stacks.json` to approve it for maintenance. Updates require successful image pulls and a consistently running stack. They verify the resulting image and service health, preserve the running replica count, and retain old local images for recovery.
 - **Jobs:** Check, preview, update and guest restart requests get an ID and show their actual phase and terminal result. The panel can show measurable progress when work can be counted. An action is rejected if the displayed inventory expired, and a batch applies only to the selection explicitly confirmed by its administrator. Competing actions are rejected while a job is active. A service stop waits for a running package or Compose operation to finish safely. The panel distinguishes unavailable, unchecked and stale status from a successful check with zero updates.
-- **Backups:** Status includes the age of the newest matching local `vzdump` archive for a guest. Configure `BACKUP_DIR` and, to enforce a maximum age before guest maintenance, `UPDATE_MAX_BACKUP_AGE_DAYS`. Archive names are matched by guest type and VMID. After reusing a VMID, verify which guest the archive belongs to before relying on its age. Proxmox Backup Server inventories and restore verification need a separate integration.
+- **Backups:** Status includes the age of the newest matching local `vzdump` archive for a guest. Configure `BACKUP_DIR` and, to enforce a maximum age before guest maintenance, `UPDATE_MAX_BACKUP_AGE_DAYS`. Archive names are matched by guest type and VMID. After reusing a VMID, verify which guest the archive belongs to before relying on its age. Configure PBS as described below for datastore evidence and recorded verification.
+
+
+### Proxmox Backup Server
+
+Set `PBS_STORAGE_IDS` to a comma-separated list of PBS storage IDs already configured in Proxmox VE. The agent reads them through the local PVE API and uses the existing storage credentials. The panel shows PBS evidence separately from local archives. A matching VMID initially appears as unconfirmed.
+
+Verify the current guest and the intended PBS datastore in Proxmox. In the root-only `/opt/pve-update-agent/pbs-bindings.json`, add an entry keyed by `vm/<id>` or `lxc/<id>`. Set `storage` to the PVE storage ID, copy `identity` and `storage_identity` from the guest's PBS evidence, and set `not_before` to a UTC Unix timestamp (in seconds) from which archives belong to that guest. Changes to the active guest configuration or repository invalidate the association. Vzdump lock writes and snapshot metadata are excluded from the guest fingerprint. For a guest recreated with identical settings, update `not_before` before relying on verification. Sample structure:
+
+```json
+{
+  "lxc/107": {
+    "storage": "my-pbs",
+    "identity": "<guest identity from the panel>",
+    "storage_identity": "<storage identity from the panel>",
+    "not_before": 1798329600
+  }
+}
+```
+
+With `PBS_REQUIRE_VERIFIED=true`, maintenance requires a matching snapshot with PBS verification state `ok`; if set, `UPDATE_MAX_BACKUP_AGE_DAYS` also applies to that snapshot. The existing local-archive policy still applies when verified PBS is optional. PBS verification checks backup integrity. Application restore and data compatibility require separate validation.
+
+### Maintenance plans and Compose rollback
+
+Select update targets on one node and request a maintenance plan. Review the targets and package or image changes before choosing **Execute plan**. The plan is single-use, expires after 15 minutes, and is invalidated by a new inventory scan. If the update details change, the entire plan fails preflight.
+
+Plan host maintenance separately. The agent checks remaining node votes, HA resource placement and transitions, and active migration or relocation tasks. It counts only online peer node votes and does not rely on a quorum-device vote. Unsafe or unverified cluster conditions block host updates, including native Home Assistant host updates. Coordinate host maintenance one node at a time in Proxmox. Evacuation, reboot and cluster-wide locking remain outside this agent's actions.
+
+For an approved Compose stack with identifiable registry images, the agent stores a checkpoint with the prior image digests before applying the new images. The panel offers a separate confirmation to restore the previous images of the recorded services. A changed guest, Compose configuration, or replica count blocks an incompatible rollback. The agent verifies the restored image IDs and service health. The rollback changes images only. Check volume and database compatibility before confirming, and keep the previous digests available locally or in the registry.
 
 Example `stacks.json` with an explicitly approved stack:
 

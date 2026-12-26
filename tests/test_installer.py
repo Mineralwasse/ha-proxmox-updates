@@ -83,12 +83,13 @@ class InstallerTest(unittest.TestCase):
                 patch.object(installer, "require_healthy", side_effect=installer.InstallError("health failed")) as health,
             ):
                 with self.assertRaisesRegex(installer.InstallError, "health failed"):
-                    installer.install_locked(options, b"new agent", "2.0.0")
+                    installer.install_locked(options, {"agent.py": b"new agent", "pbs.py": b"new helper"}, "2.0.0")
             idle.assert_called_once_with("http://127.0.0.1:18099", "old-test-reader")
             self.assertEqual(health.call_args.args[:3], ("https://node.example.test:18099", "old-test-reader", "2.0.0"))
             service.assert_any_call("restart", installer.UNIT_NAME)
             service.assert_any_call("start", installer.UNIT_NAME)
             self.assertEqual((root / "agent.py").read_bytes(), b"old agent")
+            self.assertFalse((root / "pbs.py").exists())
             self.assertEqual((root / ".env").read_bytes(), old_env)
             self.assertEqual(unit.read_bytes(), b"old unit")
             self.assertEqual(stacks.read_text(), '{"synthetic": {}}')
