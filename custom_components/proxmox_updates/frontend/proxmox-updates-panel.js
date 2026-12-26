@@ -102,6 +102,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const lxcUpdates = Object.keys(states)
       .filter((id) => /^update\.proxmox_lxc_\d+_/.test(id))
       .sort();
+    const vmUpdates = Object.keys(states)
+      .filter((id) => /^update\.proxmox_vm_\d+_/.test(id))
+      .sort();
     const dockerUpdates = Object.keys(states)
       .filter((id) => id.startsWith("update.proxmox_docker_"))
       .sort();
@@ -117,7 +120,15 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       matchesSearch(`pve host ${hostAttrs.pve_version || ""} ${hostAttrs.kernel || ""}`);
 
     const filteredLxcs = lxcUpdates.filter((id) => {
-      if (this._filter === "docker") return false;
+      if (this._filter !== "all" && this._filter !== "lxc" && this._filter !== "updates") return false;
+      const st = states[id];
+      if (this._filter === "updates" && st?.state !== "on") return false;
+      const a = st?.attributes || {};
+      return matchesSearch(`${id} ${a.friendly_name || ""} ${a.ip || ""} ${a.os || ""}`);
+    });
+
+    const filteredVms = vmUpdates.filter((id) => {
+      if (this._filter !== "all" && this._filter !== "vm" && this._filter !== "updates") return false;
       const st = states[id];
       if (this._filter === "updates" && st?.state !== "on") return false;
       const a = st?.attributes || {};
@@ -125,7 +136,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     });
 
     const filteredDockers = dockerUpdates.filter((id) => {
-      if (this._filter === "lxc") return false;
+      if (this._filter !== "all" && this._filter !== "docker" && this._filter !== "updates") return false;
       const st = states[id];
       if (this._filter === "updates" && st?.state !== "on") return false;
       const a = st?.attributes || {};
@@ -147,23 +158,19 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host {
-          display: block;
-          min-height: 100vh;
+          display: block; min-height: 100vh;
           background: var(--primary-background-color, #0b1120);
           color: var(--primary-text-color, #f1f5f9);
           font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
-          padding: 18px 20px 54px;
-          box-sizing: border-box;
+          padding: 18px 20px 54px; box-sizing: border-box;
         }
         .wrap { max-width: 1280px; margin: 0 auto; }
         .hero {
           background: linear-gradient(135deg, rgba(229,112,0,0.20) 0%, rgba(15,23,42,0.92) 65%);
           border: 1px solid rgba(229,112,0,0.35);
-          border-radius: 22px;
-          padding: 24px 26px;
+          border-radius: 22px; padding: 24px 26px;
           display: flex; flex-direction: column; gap: 16px;
-          margin-bottom: 18px;
-          box-shadow: 0 12px 32px rgba(0,0,0,0.22);
+          margin-bottom: 18px; box-shadow: 0 12px 32px rgba(0,0,0,0.22);
         }
         .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
         .brand { display: flex; align-items: center; gap: 12px; }
@@ -177,24 +184,13 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .hero h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
         .meta { font-size: 12.5px; opacity: 0.78; margin-top: 3px; }
         .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-        .kpi {
-          background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.07);
-          border-radius: 14px; padding: 11px 14px;
-        }
+        .kpi { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; padding: 11px 14px; }
         .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
         .kpi-val { font-size: 18px; font-weight: 800; margin-top: 4px; }
-        .badge {
-          display: inline-flex; align-items: center; gap: 6px;
-          padding: 4px 11px; border-radius: 999px;
-          font-weight: 600; font-size: 12px; white-space: nowrap;
-        }
-        .pill {
-          display: inline-flex; align-items: center; gap: 4px;
-          padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
-          background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09);
-        }
+        .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-weight: 600; font-size: 12px; white-space: nowrap; }
+        .pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09); }
         .pill.ver { color: #38bdf8; border-color: rgba(56,189,248,0.3); background: rgba(56,189,248,0.1); }
+        .pill.warn { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.16); }
         .pills { display: flex; flex-wrap: wrap; gap: 6px; }
         .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
         .dot.pulse { animation: pulse 1.2s infinite; }
@@ -206,8 +202,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .actions { display: flex; flex-wrap: wrap; gap: 8px; }
         button, a.btn {
           display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
-          border: 1px solid rgba(255,255,255,0.12);
-          background: rgba(255,255,255,0.06);
+          border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06);
           color: inherit; padding: 9px 14px; border-radius: 11px;
           font-weight: 600; font-size: 13px; cursor: pointer;
           transition: transform .12s ease, background .15s ease;
@@ -222,19 +217,11 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
         .tab { background: transparent; border: 1px solid rgba(255,255,255,0.1); opacity: .75; }
         .tab.active { background: rgba(229,112,0,0.2); border-color: rgba(229,112,0,0.6); color: #fb923c; opacity: 1; }
-        .search {
-          background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
-          color: inherit; border-radius: 10px; padding: 7px 12px; font-size: 13px; min-width: 220px; outline: none;
-        }
+        .search { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: inherit; border-radius: 10px; padding: 7px 12px; font-size: 13px; min-width: 220px; outline: none; }
         .search:focus { border-color: rgba(229,112,0,0.7); }
         .section-title { font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; opacity: .65; margin: 22px 0 10px; }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
-        .card {
-          background: var(--card-background-color, #1e293b);
-          border: 1px solid rgba(255,255,255,0.08);
-          border-radius: 16px; padding: 16px 18px;
-          display: flex; flex-direction: column; gap: 10px;
-        }
+        .card { background: var(--card-background-color, #1e293b); border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
         .card.has-update { border-color: rgba(229,112,0,0.65); box-shadow: 0 0 0 1px rgba(229,112,0,0.22); }
         .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
         .card-title { font-weight: 700; font-size: 15px; line-height: 1.25; }
@@ -243,23 +230,11 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .bar-label { display: flex; justify-content: space-between; opacity: .85; margin-bottom: 4px; }
         .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
         .bar > div { height: 100%; border-radius: 999px; transition: width .35s ease; }
-        .release-box {
-          font-size: 11.5px; line-height: 1.45;
-          background: rgba(229,112,0,0.09); border: 1px solid rgba(229,112,0,0.25);
-          border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 110px; overflow-y: auto;
-        }
+        .release-box { font-size: 11.5px; line-height: 1.45; background: rgba(229,112,0,0.09); border: 1px solid rgba(229,112,0,0.25); border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 110px; overflow-y: auto; }
         .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; padding-top: 4px; flex-wrap: wrap; }
-        .err-banner {
-          background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4);
-          color: #fca5a5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px;
-        }
+        .err-banner { background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4); color: #fca5a5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; }
         .empty { opacity: .65; font-size: 14px; padding: 24px 0; text-align: center; }
-        .toast {
-          position: fixed; bottom: 22px; right: 22px; z-index: 99;
-          background: #111827; color: #f8fafc; border: 1px solid rgba(229,112,0,0.55);
-          padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 600;
-          box-shadow: 0 10px 28px rgba(0,0,0,0.45);
-        }
+        .toast { position: fixed; bottom: 22px; right: 22px; z-index: 99; background: #111827; color: #f8fafc; border: 1px solid rgba(229,112,0,0.55); padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.45); }
       </style>
 
       <div class="wrap">
@@ -281,7 +256,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           <div class="kpis">
             <div class="kpi"><div class="kpi-label">Offene Updates</div><div class="kpi-val">${total}</div></div>
             <div class="kpi"><div class="kpi-label">PVE Version / Temp</div><div class="kpi-val">${hostAttrs.pve_version || "PVE"}${hostAttrs.cpu_temp ? ` · ${hostAttrs.cpu_temp}°C` : ""}</div></div>
-            <div class="kpi"><div class="kpi-label">LXCs / Docker</div><div class="kpi-val">${lxcUpdates.length} · ${dockerUpdates.length}</div></div>
+            <div class="kpi"><div class="kpi-label">LXCs · VMs · Docker</div><div class="kpi-val">${lxcUpdates.length} · ${vmUpdates.length} · ${dockerUpdates.length}</div></div>
             <div class="kpi"><div class="kpi-label">Backup-Alter</div><div class="kpi-val">${backupAge === "–" ? "–" : `${backupAge} Tage`}</div></div>
           </div>
 
@@ -299,6 +274,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
             <button class="tab sm ${this._filter === "all" ? "active" : ""}" data-filter="all">Alle</button>
             <button class="tab sm ${this._filter === "updates" ? "active" : ""}" data-filter="updates">Updates (${total})</button>
             <button class="tab sm ${this._filter === "lxc" ? "active" : ""}" data-filter="lxc">LXCs (${lxcUpdates.length})</button>
+            <button class="tab sm ${this._filter === "vm" ? "active" : ""}" data-filter="vm">VMs (${vmUpdates.length})</button>
             <button class="tab sm ${this._filter === "docker" ? "active" : ""}" data-filter="docker">Docker (${dockerUpdates.length})</button>
           </div>
           <input id="search-input" class="search" type="search" placeholder="Suchen (Name, IP, Version…)" value="${this._search.replace(/"/g, "&quot;")}" />
@@ -328,6 +304,45 @@ class ProxmoxUpdatesPanel extends HTMLElement {
                 <button class="sm ${hostHasUpdate ? "primary" : ""}" data-install="${hostUpdateId}" data-label="PVE Host">${icons.update} ${hostHasUpdate ? "Installieren" : "Prüfen"}</button>
               </div>
             </div>
+          </div>
+        ` : ""}
+
+        ${filteredVms.length ? `
+          <div class="section-title">Kompatible VMs (${filteredVms.length})</div>
+          <div class="grid">
+            ${filteredVms.map((id) => {
+              const st = states[id];
+              const a = st.attributes || {};
+              const isOn = st.state === "on";
+              const slug = id.replace(/^update\./, "");
+              const name = a.friendly_name?.replace("Proxmox VM ", "") || id;
+              const latest = a.latest_version || "aktuell";
+              const disk = this._val(`sensor.${slug}_disk`, "–");
+              const ram = this._val(`sensor.${slug}_ram`, "–");
+              return `
+                <div class="card ${isOn ? "has-update" : ""}">
+                  <div class="card-head">
+                    <div>
+                      <div class="card-title">${name}</div>
+                      <div class="card-sub">${a.uptime ? `Uptime: ${a.uptime}` : "QEMU VM"}</div>
+                    </div>
+                    <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+                  </div>
+                  <div class="pills">
+                    ${a.os ? `<span class="pill ver">${a.os.replace("GNU/Linux ", "")}</span>` : ""}
+                    ${a.ip ? `<span class="pill">${a.ip}</span>` : ""}
+                    ${a.reboot_required ? `<span class="pill warn">Neustart nötig</span>` : ""}
+                  </div>
+                  ${this._renderBar("Disk", disk, a.disk_text || "")}
+                  ${this._renderBar("RAM", ram, a.ram_text || "")}
+                  ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
+                  <div class="card-foot">
+                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Aktualisieren" : "Prüfen"}</button>
+                    <button class="sm" data-btn="button.${slug}_neustart" data-label="Neustart ${name}" data-confirm="VM ${name} wirklich neu starten?">${icons.restart} Neustart</button>
+                  </div>
+                </div>
+              `;
+            }).join("")}
           </div>
         ` : ""}
 
@@ -405,7 +420,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           </div>
         ` : ""}
 
-        ${!showHost && !filteredLxcs.length && !filteredDockers.length ? `<div class="empty">Keine Einträge für diesen Filter.</div>` : ""}
+        ${!showHost && !filteredVms.length && !filteredLxcs.length && !filteredDockers.length ? `<div class="empty">Keine Einträge für diesen Filter.</div>` : ""}
       </div>
 
       ${this._toast ? `<div class="toast">${this._toast}</div>` : ""}

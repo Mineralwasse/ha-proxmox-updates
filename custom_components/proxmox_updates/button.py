@@ -23,6 +23,7 @@ async def async_setup_entry(
     url = data["url"]
     headers = data["headers"]
     known_lxcs: set[str] = set()
+    known_vms: set[str] = set()
 
     async_add_entities([
         ProxmoxActionButton(coordinator, url, headers, "Proxmox Updates jetzt prüfen", "proxmox_updates_check_now", "mdi:refresh", "/check"),
@@ -38,6 +39,12 @@ async def async_setup_entry(
                 known_lxcs.add(vmid)
                 new_buttons.append(
                     ProxmoxActionButton(coordinator, url, headers, f"Proxmox LXC {vmid} ({info.get('name', vmid)}) Neustart", f"proxmox_lxc_reboot_{vmid}", "mdi:restart", f"/reboot/lxc/{vmid}")
+                )
+        for vmid, info in ((coordinator.data or {}).get("vms") or {}).items():
+            if vmid not in known_vms:
+                known_vms.add(vmid)
+                new_buttons.append(
+                    ProxmoxActionButton(coordinator, url, headers, f"Proxmox VM {vmid} ({info.get('name', vmid)}) Neustart", f"proxmox_vm_reboot_{vmid}", "mdi:restart", f"/reboot/vm/{vmid}")
                 )
         if new_buttons:
             async_add_entities(new_buttons)

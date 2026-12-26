@@ -1,4 +1,4 @@
-"""Native Update entities for Proxmox Host, LXCs, and Docker Compose stacks."""
+"""Native Update entities for Proxmox Host, LXCs, VMs, and Docker Compose stacks."""
 from __future__ import annotations
 
 import asyncio
@@ -53,6 +53,7 @@ async def async_setup_entry(
     headers = data["headers"]
 
     known_lxcs: set[str] = set()
+    known_vms: set[str] = set()
     known_docker: set[str] = set()
 
     async_add_entities([ProxmoxHostUpdate(coordinator, url, headers)], True)
@@ -65,6 +66,10 @@ async def async_setup_entry(
             if vmid not in known_lxcs:
                 known_lxcs.add(vmid)
                 new_entities.append(ProxmoxLxcUpdate(coordinator, url, headers, vmid, info.get("name", vmid)))
+        for vmid, info in (status.get("vms") or {}).items():
+            if vmid not in known_vms:
+                known_vms.add(vmid)
+                new_entities.append(ProxmoxVmUpdate(coordinator, url, headers, vmid, info.get("name", vmid)))
         for stack, info in (status.get("docker") or {}).items():
             if stack not in known_docker:
                 known_docker.add(stack)
@@ -176,6 +181,57 @@ class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.post(f"{self._url}/update/lxc/{self._vmid}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                resp.raise_for_status()
+        await asyncio.sleep(5)
+        await self.coordinator.async_request_refresh()
+
+
+class ProxmoxVmUpdate(CoordinatorEntity, UpdateEntity):
+    """Update entity for a compatible Proxmox VM (QEMU Guest Agent + apt)."""
+
+    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
+
+    def __init__(self, coordinator, url: str, headers: dict, vmid: str, name: str) -> None:
+        super().__init__(coordinator)
+        self._url = url
+        self._headers = headers
+        self._vmid = vmid
+        self._attr_name = f"Proxmox VM {vmid} ({name})"
+        self._attr_unique_id = f"proxmox_vm_update_{vmid}"
+
+    @property
+    def _info(self) -> dict[str, Any]:
+        return ((self.coordinator.data or {}).get("vms") or {}).get(self._vmid, {})
+
+    @property
+    def installed_version(self) -> str | None:
+        return _apt_versions(self._info)[0]
+
+    @property
+    def latest_version(self) -> str | None:
+        return _apt_versions(self._info)[1]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "os": self._info.get("os"),
+            "ip": self._info.get("ip"),
+            "uptime": self._info.get("uptime"),
+            "disk_text": self._info.get("disk_text"),
+            "ram_text": self._info.get("ram_text"),
+            "reboot_required": self._info.get("reboot_required"),
+        }
+
+    @property
+    def release_summary(self) -> str | None:
+        return _apt_summary(self._info)
+
+    async def async_release_notes(self) -> str | None:
+        return _apt_summary(self._info)
+
+    async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(f"{self._url}/update/vm/{self._vmid}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 resp.raise_for_status()
         await asyncio.sleep(5)
         await self.coordinator.async_request_refresh()

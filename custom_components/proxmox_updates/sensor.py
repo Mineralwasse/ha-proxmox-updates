@@ -1,4 +1,4 @@
-"""Status, resource, and backup age sensors for Proxmox LXC & Docker Updates."""
+"""Status, resource, and backup age sensors for Proxmox Host, LXCs, VMs & Docker."""
 from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
@@ -18,6 +18,7 @@ async def async_setup_entry(
     """Set up status and metric sensors dynamically from a config entry."""
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     known_lxcs: set[str] = set()
+    known_vms: set[str] = set()
 
     async_add_entities([
         ProxmoxRootSensor(coordinator, "Proxmox Updates Gesamt", "proxmox_updates_total", "total_updates", "mdi:package-up"),
@@ -38,6 +39,12 @@ async def async_setup_entry(
                 name = info.get("name", vmid)
                 new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) Disk", f"proxmox_lxc_{vmid}_disk_pct", ("lxcs", vmid, "disk_pct"), "mdi:harddisk", "%"))
                 new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) RAM", f"proxmox_lxc_{vmid}_ram_pct", ("lxcs", vmid, "ram_pct"), "mdi:memory", "%"))
+        for vmid, info in ((coordinator.data or {}).get("vms") or {}).items():
+            if vmid not in known_vms:
+                known_vms.add(vmid)
+                name = info.get("name", vmid)
+                new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox VM {vmid} ({name}) Disk", f"proxmox_vm_{vmid}_disk_pct", ("vms", vmid, "disk_pct"), "mdi:harddisk", "%"))
+                new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox VM {vmid} ({name}) RAM", f"proxmox_vm_{vmid}_ram_pct", ("vms", vmid, "ram_pct"), "mdi:memory", "%"))
         if new_entities:
             async_add_entities(new_entities)
 
