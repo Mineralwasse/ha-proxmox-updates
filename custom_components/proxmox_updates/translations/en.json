@@ -2,21 +2,44 @@
   "config": {
     "step": {
       "user": {
-        "title": "Proxmox LXC & Docker Updates",
-        "description": "Connect to your Proxmox Update Agent.",
+        "title": "Connect a Proxmox agent",
+        "description": "Use the monitoring key for read-only access or the maintenance key to manage updates.",
         "data": {
-          "url": "Agent URL (e.g. http://proxmox-host:8099)",
-          "api_key": "API Key (optional)",
-          "scan_interval": "Check interval (seconds)"
+          "url": "Agent URL (HTTPS)",
+          "api_key": "Agent API key",
+          "scan_interval": "Home Assistant polling interval (15–3600 seconds)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect the Proxmox agent",
+        "description": "Enter the secure URL and a valid key for the same node.",
+        "data": {
+          "url": "Agent URL (HTTPS)",
+          "api_key": "Agent API key",
+          "scan_interval": "Home Assistant polling interval (15–3600 seconds)"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the Proxmox agent connection",
+        "description": "Use the monitoring key for read-only access or the maintenance key to manage updates.",
+        "data": {
+          "url": "Agent URL (HTTPS)",
+          "api_key": "Agent API key",
+          "scan_interval": "Home Assistant polling interval (15–3600 seconds)"
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the agent.",
-      "invalid_auth": "Invalid API key."
+      "cannot_connect": "Could not connect to the agent. Check its address and TLS certificate.",
+      "invalid_auth": "The API key is invalid.",
+      "invalid_url": "Enter an HTTPS URL. HTTP is accepted only for a literal loopback address.",
+      "unsupported_api": "The agent must support API version 2."
     },
     "abort": {
-      "already_configured": "This agent URL is already configured."
+      "already_configured": "This Proxmox agent is already configured.",
+      "reauth_successful": "The Proxmox agent is connected again.",
+      "reconfigure_successful": "The connection settings have been updated.",
+      "wrong_agent": "The endpoint belongs to a different Proxmox agent. Add that agent as a new entry."
     }
   }
 }

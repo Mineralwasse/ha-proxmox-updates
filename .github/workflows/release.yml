@@ -14,12 +14,28 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14.2'
+
+      - name: Validate agent, Home Assistant integration, and panel
+        run: |
+          python -m pip install -r tests/ha-requirements.txt
+          python -m compileall -q proxmox-agent custom_components
+          python -m pytest -q tests
+          bash -n proxmox-agent/install.sh
+          node --check custom_components/proxmox_updates/frontend/proxmox-updates-panel.js
+          node --test tests/panel.test.cjs
 
       - name: Create GitHub Release if version tag is new
         env:
@@ -44,6 +60,6 @@ jobs:
           )
 
           gh release create "${TAG}" \
-            --target main \
+            --target "$GITHUB_SHA" \
             --title "${TAG}" \
             --notes "${NOTES}"

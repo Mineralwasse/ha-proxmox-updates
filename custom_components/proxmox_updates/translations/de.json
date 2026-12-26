@@ -2,21 +2,44 @@
   "config": {
     "step": {
       "user": {
-        "title": "Proxmox LXC & Docker Updates",
-        "description": "Verbinde dich mit deinem Proxmox Update-Agent.",
+        "title": "Proxmox-Agent verbinden",
+        "description": "Nutze den Leseschlüssel zur Überwachung oder den Wartungsschlüssel für Updates.",
         "data": {
-          "url": "Agent-URL (z. B. http://proxmox-host:8099)",
-          "api_key": "API-Key (optional)",
-          "scan_interval": "Prüfintervall (Sekunden)"
+          "url": "Agent-URL (HTTPS)",
+          "api_key": "API-Schlüssel des Agenten",
+          "scan_interval": "Abfrageintervall in Home Assistant (15–3600 Sekunden)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Proxmox-Agent erneut verbinden",
+        "description": "Gib die sichere URL und einen gültigen Schlüssel für denselben Knoten ein.",
+        "data": {
+          "url": "Agent-URL (HTTPS)",
+          "api_key": "API-Schlüssel des Agenten",
+          "scan_interval": "Abfrageintervall in Home Assistant (15–3600 Sekunden)"
+        }
+      },
+      "reconfigure": {
+        "title": "Verbindung zum Proxmox-Agenten ändern",
+        "description": "Nutze den Leseschlüssel zur Überwachung oder den Wartungsschlüssel für Updates.",
+        "data": {
+          "url": "Agent-URL (HTTPS)",
+          "api_key": "API-Schlüssel des Agenten",
+          "scan_interval": "Abfrageintervall in Home Assistant (15–3600 Sekunden)"
         }
       }
     },
     "error": {
-      "cannot_connect": "Verbindung zum Agent fehlgeschlagen.",
-      "invalid_auth": "Ungültiger API-Key."
+      "cannot_connect": "Verbindung zum Agenten fehlgeschlagen. Prüfe Adresse und TLS-Zertifikat.",
+      "invalid_auth": "Der API-Schlüssel ist ungültig.",
+      "invalid_url": "Gib eine HTTPS-URL ein. HTTP ist nur mit einer wörtlichen Loopback-Adresse möglich.",
+      "unsupported_api": "Der Agent muss API-Version 2 unterstützen."
     },
     "abort": {
-      "already_configured": "Diese Agent-URL ist bereits eingerichtet."
+      "already_configured": "Dieser Proxmox-Agent ist bereits eingerichtet.",
+      "reauth_successful": "Der Proxmox-Agent ist wieder verbunden.",
+      "reconfigure_successful": "Die Verbindungseinstellungen wurden aktualisiert.",
+      "wrong_agent": "Die Adresse gehört zu einem anderen Proxmox-Agenten. Lege für ihn einen neuen Eintrag an."
     }
   }
 }
