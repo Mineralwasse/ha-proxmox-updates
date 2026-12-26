@@ -1,6 +1,7 @@
 """Proxmox LXC & Docker Updates integration."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -14,7 +15,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 DOMAIN = "proxmox_updates"
 PLATFORMS = ["update", "button", "sensor", "binary_sensor"]
-PANEL_URL = "/proxmox_updates_frontend/proxmox-updates-panel.js"
+_MANIFEST = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
+PANEL_URL = f"/proxmox_updates_frontend/proxmox-updates-panel.js?v={_MANIFEST.get('version', '1')}"
 _LOGGER = logging.getLogger(__name__)
 
 
