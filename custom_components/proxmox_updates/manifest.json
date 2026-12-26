@@ -1,0 +1,9 @@
+{
+  "domain": "proxmox_updates",
+  "name": "Proxmox LXC & Docker Updates",
+  "version": "1.0.0",
+  "documentation": "https://github.com/Mineralwasse/ha-proxmox-updates",
+  "requirements": [],
+  "codeowners": ["@Mineralwasse"],
+  "iot_class": "local_polling"
+}
