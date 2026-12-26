@@ -6,7 +6,7 @@ import asyncio
 import aiohttp
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import DOMAIN
@@ -17,21 +17,33 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up button entities from a config entry."""
+    """Set up button entities dynamically from a config entry."""
     data = hass.data[DOMAIN][entry.entry_id]
     coordinator = data["coordinator"]
     url = data["url"]
     headers = data["headers"]
-    entities = [
+    known_lxcs: set[str] = set()
+
+    async_add_entities([
         ProxmoxActionButton(coordinator, url, headers, "Proxmox Updates jetzt prüfen", "proxmox_updates_check_now", "mdi:refresh", "/check"),
         ProxmoxActionButton(coordinator, url, headers, "Proxmox alle aktualisieren", "proxmox_updates_install_all", "mdi:update", "/update/all"),
         ProxmoxActionButton(coordinator, url, headers, "Proxmox Host Neustart", "proxmox_host_reboot_btn", "mdi:restart", "/reboot/host"),
-    ]
-    for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
-        entities.append(
-            ProxmoxActionButton(coordinator, url, headers, f"Proxmox LXC {vmid} ({info.get('name', vmid)}) Neustart", f"proxmox_lxc_reboot_{vmid}", "mdi:restart", f"/reboot/lxc/{vmid}")
-        )
-    async_add_entities(entities)
+    ])
+
+    @callback
+    def _discover_new() -> None:
+        new_buttons: list[ButtonEntity] = []
+        for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
+            if vmid not in known_lxcs:
+                known_lxcs.add(vmid)
+                new_buttons.append(
+                    ProxmoxActionButton(coordinator, url, headers, f"Proxmox LXC {vmid} ({info.get('name', vmid)}) Neustart", f"proxmox_lxc_reboot_{vmid}", "mdi:restart", f"/reboot/lxc/{vmid}")
+                )
+        if new_buttons:
+            async_add_entities(new_buttons)
+
+    _discover_new()
+    entry.async_on_unload(coordinator.async_add_listener(_discover_new))
 
 
 class ProxmoxActionButton(ButtonEntity):

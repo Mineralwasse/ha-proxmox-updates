@@ -7,7 +7,7 @@ from typing import Any
 import aiohttp
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -46,19 +46,34 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Proxmox update entities from a config entry."""
+    """Set up Proxmox update entities dynamically from a config entry."""
     data = hass.data[DOMAIN][entry.entry_id]
     coordinator = data["coordinator"]
     url = data["url"]
     headers = data["headers"]
 
-    entities: list[UpdateEntity] = [ProxmoxHostUpdate(coordinator, url, headers)]
-    status = coordinator.data or {}
-    for vmid, info in (status.get("lxcs") or {}).items():
-        entities.append(ProxmoxLxcUpdate(coordinator, url, headers, vmid, info.get("name", vmid)))
-    for stack, info in (status.get("docker") or {}).items():
-        entities.append(ProxmoxDockerUpdate(coordinator, url, headers, stack, info.get("label", stack)))
-    async_add_entities(entities, True)
+    known_lxcs: set[str] = set()
+    known_docker: set[str] = set()
+
+    async_add_entities([ProxmoxHostUpdate(coordinator, url, headers)], True)
+
+    @callback
+    def _discover_new() -> None:
+        status = coordinator.data or {}
+        new_entities: list[UpdateEntity] = []
+        for vmid, info in (status.get("lxcs") or {}).items():
+            if vmid not in known_lxcs:
+                known_lxcs.add(vmid)
+                new_entities.append(ProxmoxLxcUpdate(coordinator, url, headers, vmid, info.get("name", vmid)))
+        for stack, info in (status.get("docker") or {}).items():
+            if stack not in known_docker:
+                known_docker.add(stack)
+                new_entities.append(ProxmoxDockerUpdate(coordinator, url, headers, stack, info.get("label", stack)))
+        if new_entities:
+            async_add_entities(new_entities, True)
+
+    _discover_new()
+    entry.async_on_unload(coordinator.async_add_listener(_discover_new))
 
 
 class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):

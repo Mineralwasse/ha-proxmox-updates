@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -15,9 +15,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up status and metric sensors from a config entry."""
+    """Set up status and metric sensors dynamically from a config entry."""
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    entities: list[SensorEntity] = [
+    known_lxcs: set[str] = set()
+
+    async_add_entities([
         ProxmoxRootSensor(coordinator, "Proxmox Updates Gesamt", "proxmox_updates_total", "total_updates", "mdi:package-up"),
         ProxmoxRootSensor(coordinator, "Proxmox Update Status", "proxmox_updates_last_result", "last_result", "mdi:information-outline"),
         ProxmoxRootSensor(coordinator, "Proxmox Letzte Prüfung", "proxmox_updates_last_check", "last_check", "mdi:clock-check-outline"),
@@ -25,12 +27,22 @@ async def async_setup_entry(
         ProxmoxRootSensor(coordinator, "Proxmox Backup Alter", "proxmox_backup_age_days", "backup_age_days", "mdi:backup-restore", "Tage"),
         ProxmoxNestedSensor(coordinator, "Proxmox Host Disk", "proxmox_host_disk_pct", ("host", "disk_pct"), "mdi:harddisk", "%"),
         ProxmoxNestedSensor(coordinator, "Proxmox Host RAM", "proxmox_host_ram_pct", ("host", "ram_pct"), "mdi:memory", "%"),
-    ]
-    for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
-        name = info.get("name", vmid)
-        entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) Disk", f"proxmox_lxc_{vmid}_disk_pct", ("lxcs", vmid, "disk_pct"), "mdi:harddisk", "%"))
-        entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) RAM", f"proxmox_lxc_{vmid}_ram_pct", ("lxcs", vmid, "ram_pct"), "mdi:memory", "%"))
-    async_add_entities(entities)
+    ])
+
+    @callback
+    def _discover_new() -> None:
+        new_entities: list[SensorEntity] = []
+        for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
+            if vmid not in known_lxcs:
+                known_lxcs.add(vmid)
+                name = info.get("name", vmid)
+                new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) Disk", f"proxmox_lxc_{vmid}_disk_pct", ("lxcs", vmid, "disk_pct"), "mdi:harddisk", "%"))
+                new_entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) RAM", f"proxmox_lxc_{vmid}_ram_pct", ("lxcs", vmid, "ram_pct"), "mdi:memory", "%"))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _discover_new()
+    entry.async_on_unload(coordinator.async_add_listener(_discover_new))
 
 
 class ProxmoxRootSensor(CoordinatorEntity, SensorEntity):
