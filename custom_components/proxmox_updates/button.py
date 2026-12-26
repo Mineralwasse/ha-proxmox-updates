@@ -1,4 +1,4 @@
-"""Button entities to check and update all Proxmox targets."""
+"""Button entities to check, update, and reboot Proxmox targets."""
 from __future__ import annotations
 
 import asyncio
@@ -19,26 +19,19 @@ async def async_setup_entry(
 ) -> None:
     """Set up button entities from a config entry."""
     data = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([
-        ProxmoxActionButton(
-            data["coordinator"],
-            data["url"],
-            data["headers"],
-            "Proxmox Updates jetzt prüfen",
-            "proxmox_updates_check_now",
-            "mdi:refresh",
-            "/check",
-        ),
-        ProxmoxActionButton(
-            data["coordinator"],
-            data["url"],
-            data["headers"],
-            "Proxmox alle aktualisieren",
-            "proxmox_updates_install_all",
-            "mdi:update",
-            "/update/all",
-        ),
-    ])
+    coordinator = data["coordinator"]
+    url = data["url"]
+    headers = data["headers"]
+    entities = [
+        ProxmoxActionButton(coordinator, url, headers, "Proxmox Updates jetzt prüfen", "proxmox_updates_check_now", "mdi:refresh", "/check"),
+        ProxmoxActionButton(coordinator, url, headers, "Proxmox alle aktualisieren", "proxmox_updates_install_all", "mdi:update", "/update/all"),
+        ProxmoxActionButton(coordinator, url, headers, "Proxmox Host Neustart", "proxmox_host_reboot_btn", "mdi:restart", "/reboot/host"),
+    ]
+    for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
+        entities.append(
+            ProxmoxActionButton(coordinator, url, headers, f"Proxmox LXC {vmid} ({info.get('name', vmid)}) Neustart", f"proxmox_lxc_reboot_{vmid}", "mdi:restart", f"/reboot/lxc/{vmid}")
+        )
+    async_add_entities(entities)
 
 
 class ProxmoxActionButton(ButtonEntity):

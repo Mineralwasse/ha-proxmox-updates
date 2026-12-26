@@ -1,4 +1,4 @@
-"""Status sensors for Proxmox LXC & Docker Updates."""
+"""Status, resource, and backup age sensors for Proxmox LXC & Docker Updates."""
 from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
@@ -15,26 +15,56 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up status sensors from a config entry."""
+    """Set up status and metric sensors from a config entry."""
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    async_add_entities([
-        ProxmoxStatusSensor(coordinator, "Proxmox Updates Gesamt", "proxmox_updates_total", "total_updates", "mdi:package-up"),
-        ProxmoxStatusSensor(coordinator, "Proxmox Update Status", "proxmox_updates_last_result", "last_result", "mdi:information-outline"),
-        ProxmoxStatusSensor(coordinator, "Proxmox Letzte Prüfung", "proxmox_updates_last_check", "last_check", "mdi:clock-check-outline"),
-        ProxmoxStatusSensor(coordinator, "Proxmox Letzter Fehler", "proxmox_updates_last_error", "last_error", "mdi:alert-circle-outline"),
-    ])
+    entities: list[SensorEntity] = [
+        ProxmoxRootSensor(coordinator, "Proxmox Updates Gesamt", "proxmox_updates_total", "total_updates", "mdi:package-up"),
+        ProxmoxRootSensor(coordinator, "Proxmox Update Status", "proxmox_updates_last_result", "last_result", "mdi:information-outline"),
+        ProxmoxRootSensor(coordinator, "Proxmox Letzte Prüfung", "proxmox_updates_last_check", "last_check", "mdi:clock-check-outline"),
+        ProxmoxRootSensor(coordinator, "Proxmox Letzter Fehler", "proxmox_updates_last_error", "last_error", "mdi:alert-circle-outline"),
+        ProxmoxRootSensor(coordinator, "Proxmox Backup Alter", "proxmox_backup_age_days", "backup_age_days", "mdi:backup-restore", "Tage"),
+        ProxmoxNestedSensor(coordinator, "Proxmox Host Disk", "proxmox_host_disk_pct", ("host", "disk_pct"), "mdi:harddisk", "%"),
+        ProxmoxNestedSensor(coordinator, "Proxmox Host RAM", "proxmox_host_ram_pct", ("host", "ram_pct"), "mdi:memory", "%"),
+    ]
+    for vmid, info in ((coordinator.data or {}).get("lxcs") or {}).items():
+        name = info.get("name", vmid)
+        entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) Disk", f"proxmox_lxc_{vmid}_disk_pct", ("lxcs", vmid, "disk_pct"), "mdi:harddisk", "%"))
+        entities.append(ProxmoxNestedSensor(coordinator, f"Proxmox LXC {vmid} ({name}) RAM", f"proxmox_lxc_{vmid}_ram_pct", ("lxcs", vmid, "ram_pct"), "mdi:memory", "%"))
+    async_add_entities(entities)
 
 
-class ProxmoxStatusSensor(CoordinatorEntity, SensorEntity):
-    """Simple sensor exposing a field from the agent /status JSON."""
+class ProxmoxRootSensor(CoordinatorEntity, SensorEntity):
+    """Sensor exposing a top-level field from /status."""
 
-    def __init__(self, coordinator, name: str, unique_id: str, field: str, icon: str) -> None:
+    def __init__(self, coordinator, name: str, unique_id: str, field: str, icon: str, unit: str | None = None) -> None:
         super().__init__(coordinator)
         self._attr_name = name
         self._attr_unique_id = unique_id
         self._field = field
         self._attr_icon = icon
+        self._attr_native_unit_of_measurement = unit
 
     @property
     def native_value(self):
         return (self.coordinator.data or {}).get(self._field)
+
+
+class ProxmoxNestedSensor(CoordinatorEntity, SensorEntity):
+    """Sensor exposing a nested field from /status."""
+
+    def __init__(self, coordinator, name: str, unique_id: str, path: tuple, icon: str, unit: str | None = None) -> None:
+        super().__init__(coordinator)
+        self._attr_name = name
+        self._attr_unique_id = unique_id
+        self._path = path
+        self._attr_icon = icon
+        self._attr_native_unit_of_measurement = unit
+
+    @property
+    def native_value(self):
+        val = self.coordinator.data or {}
+        for k in self._path:
+            if not isinstance(val, dict):
+                return None
+            val = val.get(k)
+        return val

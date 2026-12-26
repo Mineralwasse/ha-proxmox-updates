@@ -59,6 +59,11 @@ class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
         count = self._info.get("updates", 0)
         return f"{count} Paket(e)" if count > 0 else "aktuell"
 
+    @property
+    def release_summary(self) -> str | None:
+        pkgs = self._info.get("packages") or []
+        return "Ausstehende Pakete:\n- " + "\n- ".join(pkgs) if pkgs else None
+
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.post(f"{self._url}/update/host", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
@@ -93,6 +98,11 @@ class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
         count = self._info.get("updates", 0)
         return f"{count} Paket(e)" if count > 0 else "aktuell"
 
+    @property
+    def release_summary(self) -> str | None:
+        pkgs = self._info.get("packages") or []
+        return "Ausstehende Pakete:\n- " + "\n- ".join(pkgs) if pkgs else None
+
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
             async with session.post(f"{self._url}/update/lxc/{self._vmid}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
@@ -126,6 +136,11 @@ class ProxmoxDockerUpdate(CoordinatorEntity, UpdateEntity):
     def latest_version(self) -> str | None:
         count = self._info.get("updates", 0)
         return f"{count} Image(s)" if count > 0 else "aktuell"
+
+    @property
+    def release_summary(self) -> str | None:
+        imgs = self._info.get("outdated") or []
+        return "Neue Images:\n- " + "\n- ".join(imgs) if imgs else None
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
