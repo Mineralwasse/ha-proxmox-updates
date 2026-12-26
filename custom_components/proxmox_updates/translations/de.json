@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Proxmox LXC & Docker Updates",
+        "description": "Verbinde dich mit deinem Proxmox Update-Agent.",
+        "data": {
+          "url": "Agent-URL (z. B. http://192.168.1.99:8099)",
+          "api_key": "API-Key (optional)",
+          "scan_interval": "Prüfintervall (Sekunden)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung zum Agent fehlgeschlagen.",
+      "invalid_auth": "Ungültiger API-Key."
+    },
+    "abort": {
+      "already_configured": "Diese Agent-URL ist bereits eingerichtet."
+    }
+  }
+}

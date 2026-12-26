@@ -5,21 +5,20 @@ import asyncio
 
 import aiohttp
 from homeassistant.components.button import ButtonEntity
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from . import DOMAIN
 
 
-async def async_setup_platform(
+async def async_setup_entry(
     hass: HomeAssistant,
-    config: ConfigType,
+    entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up the manual check button."""
-    data = hass.data[DOMAIN]
+    """Set up the manual check button from a config entry."""
+    data = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ProxmoxCheckUpdatesButton(data["coordinator"], data["url"], data["headers"])])
 
 

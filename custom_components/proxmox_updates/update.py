@@ -6,22 +6,21 @@ from typing import Any
 
 import aiohttp
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DOMAIN
 
 
-async def async_setup_platform(
+async def async_setup_entry(
     hass: HomeAssistant,
-    config: ConfigType,
+    entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up Proxmox update entities."""
-    data = hass.data[DOMAIN]
+    """Set up Proxmox update entities from a config entry."""
+    data = hass.data[DOMAIN][entry.entry_id]
     coordinator = data["coordinator"]
     url = data["url"]
     headers = data["headers"]
