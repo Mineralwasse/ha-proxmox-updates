@@ -3,7 +3,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._hass = null;
-    this._rendered = false;
   }
 
   set hass(hass) {
@@ -15,8 +14,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     return this._hass?.states?.[id]?.state ?? fallback;
   }
 
-  _attr(id, key, fallback = null) {
-    return this._hass?.states?.[id]?.attributes?.[key] ?? fallback;
+  _formatDate(iso) {
+    if (!iso || iso === "–" || iso === "unknown" || iso === "unavailable") return "–";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("de-DE", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }) + " Uhr";
   }
 
   _press(entityId) {
@@ -42,7 +50,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const total = Number(this._val("sensor.proxmox_updates_gesamt", 0)) || 0;
     const updating = this._val("binary_sensor.proxmox_update_lauft", "off") === "on";
     const rebootReq = this._val("binary_sensor.proxmox_neustart_erforderlich", "off") === "on";
-    const lastCheck = this._val("sensor.proxmox_letzte_prufung", "–");
+    const lastCheck = this._formatDate(this._val("sensor.proxmox_letzte_prufung", "–"));
     const lastResult = this._val("sensor.proxmox_update_status", "idle");
     const backupAge = this._val("sensor.proxmox_backup_alter", "–");
     const hostDisk = Number(this._val("sensor.proxmox_host_disk", 0)) || 0;
@@ -103,6 +111,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .badge.danger { background: rgba(239,68,68,0.22); color: #f87171; border: 1px solid rgba(239,68,68,0.5); }
         .actions { display: flex; flex-wrap: wrap; gap: 10px; }
         button {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
           border: 1px solid rgba(255,255,255,0.12);
           background: rgba(255,255,255,0.06);
           color: inherit;
@@ -113,6 +124,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           cursor: pointer;
           transition: transform .12s ease, background .15s ease;
         }
+        button svg { width: 15px; height: 15px; flex-shrink: 0; }
         button:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
         button.primary { background: #e57000; border-color: #e57000; color: #fff; }
         button.primary:hover { background: #f2851d; }
@@ -150,7 +162,10 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           <div class="actions">
             <button data-btn="button.proxmox_updates_jetzt_prufen">↻ Jetzt prüfen</button>
             <button class="primary" data-btn="button.proxmox_alle_aktualisieren">⬆ Alle aktualisieren</button>
-            <button class="danger" data-btn="button.proxmox_host_neustart">⏻ Host Neustart</button>
+            <button class="danger" data-btn="button.proxmox_host_neustart">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
+              Host Neustart
+            </button>
           </div>
         </div>
 
