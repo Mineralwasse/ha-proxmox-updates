@@ -7,10 +7,22 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this._search = "";
     this._toast = "";
     this._toastTimer = null;
+    this._busy = {}; // entityId -> { label, ts }
   }
 
   set hass(hass) {
     this._hass = hass;
+    const now = Date.now();
+    const checking = hass?.states?.["binary_sensor.proxmox_prufung_lauft"]?.state === "on";
+    const updating = hass?.states?.["binary_sensor.proxmox_update_lauft"]?.state === "on";
+    for (const [key, info] of Object.entries(this._busy)) {
+      const age = now - info.ts;
+      if (age > 15000 && !checking && !updating) {
+        delete this._busy[key];
+      } else if (key.startsWith("update.") && hass?.states?.[key]?.state === "off" && age > 4000) {
+        delete this._busy[key];
+      }
+    }
     this._render();
   }
 
@@ -42,18 +54,25 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this._toastTimer = setTimeout(() => {
       this._toast = "";
       this._render();
-    }, 3200);
+    }, 3500);
+  }
+
+  _setBusy(key, label) {
+    this._busy[key] = { label, ts: Date.now() };
+    this._render();
   }
 
   _press(entityId, label, confirmMsg = null) {
-    if (!this._hass) return;
+    if (!this._hass || this._busy[entityId]) return;
     if (confirmMsg && !window.confirm(confirmMsg)) return;
+    this._setBusy(entityId, label);
     this._hass.callService("button", "press", { entity_id: entityId });
     this._showToast(`${label} gestartet…`);
   }
 
   _install(entityId, label) {
-    if (!this._hass) return;
+    if (!this._hass || this._busy[entityId]) return;
+    this._setBusy(entityId, label);
     this._hass.callService("update", "install", { entity_id: entityId });
     this._showToast(`Update für ${label} gestartet…`);
   }
@@ -83,11 +102,14 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const states = this._hass.states;
     const total = Number(this._val("sensor.proxmox_updates_gesamt", 0)) || 0;
     const updating = this._val("binary_sensor.proxmox_update_lauft", "off") === "on";
+    const checking = this._val("binary_sensor.proxmox_prufung_lauft", "off") === "on";
     const rebootReq = this._val("binary_sensor.proxmox_neustart_erforderlich", "off") === "on";
     const lastCheck = this._formatDate(this._val("sensor.proxmox_letzte_prufung", "–"));
     const lastResult = this._val("sensor.proxmox_update_status", "idle");
     const lastError = this._val("sensor.proxmox_letzter_fehler", "");
     const backupAge = this._val("sensor.proxmox_backup_alter", "–");
+    const progressPct = Number(this._val("sensor.proxmox_fortschritt", 0)) || 0;
+    const progressText = this._val("sensor.proxmox_fortschritt_text", "");
     const hostDisk = this._val("sensor.proxmox_host_disk", "–");
     const hostRam = this._val("sensor.proxmox_host_ram", "–");
 
@@ -99,18 +121,15 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const q = this._search.trim().toLowerCase();
     const matchesSearch = (text) => !q || text.toLowerCase().includes(q);
 
-    const lxcUpdates = Object.keys(states)
-      .filter((id) => /^update\.proxmox_lxc_\d+_/.test(id))
-      .sort();
-    const vmUpdates = Object.keys(states)
-      .filter((id) => /^update\.proxmox_vm_\d+_/.test(id))
-      .sort();
-    const dockerUpdates = Object.keys(states)
-      .filter((id) => id.startsWith("update.proxmox_docker_"))
-      .sort();
+    const lxcUpdates = Object.keys(states).filter((id) => /^update\.proxmox_lxc_\d+_/.test(id)).sort();
+    const vmUpdates = Object.keys(states).filter((id) => /^update\.proxmox_vm_\d+_/.test(id)).sort();
+    const dockerUpdates = Object.keys(states).filter((id) => id.startsWith("update.proxmox_docker_")).sort();
 
+    const anyBusy = checking || updating || Object.keys(this._busy).length > 0;
     const statusBadge = updating
       ? `<span class="badge warn"><span class="dot pulse"></span>Update läuft…</span>`
+      : checking
+      ? `<span class="badge info"><span class="dot pulse"></span>Prüfung läuft…</span>`
       : total > 0
       ? `<span class="badge orange"><span class="dot"></span>${total} Update(s) verfügbar</span>`
       : `<span class="badge ok"><span class="dot"></span>Alles aktuell</span>`;
@@ -150,10 +169,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       server: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`,
       restart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
       ext: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+      spin: `<span class="spinner"></span>`,
     };
 
     const focusedInput = this.shadowRoot.activeElement?.id === "search-input";
     const selStart = focusedInput ? this.shadowRoot.activeElement.selectionStart : null;
+
+    const checkBusy = checking || Boolean(this._busy["button.proxmox_updates_jetzt_prufen"]);
+    const allBusy = updating || Boolean(this._busy["button.proxmox_alle_aktualisieren"]);
+    const hostRebootBusy = Boolean(this._busy["button.proxmox_host_neustart"]);
+    const liveProgressLabel = progressText && progressText !== "–" ? progressText : (updating ? `Update läuft (${lastResult})…` : "Prüfe Systeme…");
+    const liveProgressPct = progressPct > 0 ? progressPct : 25;
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -183,6 +209,26 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .brand-icon svg { width: 24px; height: 24px; }
         .hero h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
         .meta { font-size: 12.5px; opacity: 0.78; margin-top: 3px; }
+        .live-progress {
+          background: rgba(15,23,42,0.65); border: 1px solid rgba(229,112,0,0.4);
+          border-radius: 14px; padding: 12px 14px;
+        }
+        .live-progress-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; margin-bottom: 7px; }
+        .pbar { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+        .pbar > div {
+          height: 100%; border-radius: 999px;
+          background: linear-gradient(90deg, #e57000, #fbbf24, #e57000);
+          background-size: 200% 100%;
+          animation: shimmer 1.6s linear infinite;
+          transition: width .35s ease;
+        }
+        @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+        .spinner {
+          width: 13px; height: 13px; border-radius: 50%;
+          border: 2px solid rgba(255,255,255,0.28); border-top-color: currentColor;
+          animation: spin .75s linear infinite; display: inline-block;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
         .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
         .kpi { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; padding: 11px 14px; }
         .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
@@ -196,6 +242,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .dot.pulse { animation: pulse 1.2s infinite; }
         @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
         .badge.ok { background: rgba(34,197,94,0.16); color: #4ade80; border: 1px solid rgba(34,197,94,0.38); }
+        .badge.info { background: rgba(56,189,248,0.16); color: #38bdf8; border: 1px solid rgba(56,189,248,0.4); }
         .badge.orange { background: rgba(229,112,0,0.22); color: #fb923c; border: 1px solid rgba(229,112,0,0.5); }
         .badge.warn { background: rgba(245,158,11,0.22); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
         .badge.danger { background: rgba(239,68,68,0.22); color: #f87171; border: 1px solid rgba(239,68,68,0.5); }
@@ -205,12 +252,13 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06);
           color: inherit; padding: 9px 14px; border-radius: 11px;
           font-weight: 600; font-size: 13px; cursor: pointer;
-          transition: transform .12s ease, background .15s ease;
+          transition: transform .12s ease, background .15s ease, opacity .15s ease;
         }
+        button:disabled { opacity: 0.65; cursor: wait; transform: none; }
         button svg, a.btn svg { width: 14px; height: 14px; flex-shrink: 0; }
-        button:hover, a.btn:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
+        button:hover:not(:disabled), a.btn:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
         button.primary { background: #e57000; border-color: #e57000; color: #fff; }
-        button.primary:hover { background: #f2851d; }
+        button.primary:hover:not(:disabled) { background: #f2851d; }
         button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
         button.sm, a.btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
         .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 6px; }
@@ -230,6 +278,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .bar-label { display: flex; justify-content: space-between; opacity: .85; margin-bottom: 4px; }
         .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
         .bar > div { height: 100%; border-radius: 999px; transition: width .35s ease; }
+        .card-progress { margin-top: 2px; }
         .release-box { font-size: 11.5px; line-height: 1.45; background: rgba(229,112,0,0.09); border: 1px solid rgba(229,112,0,0.25); border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 110px; overflow-y: auto; }
         .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; padding-top: 4px; flex-wrap: wrap; }
         .err-banner { background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4); color: #fca5a5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; }
@@ -253,6 +302,16 @@ class ProxmoxUpdatesPanel extends HTMLElement {
             </div>
           </div>
 
+          ${(checking || updating) ? `
+            <div class="live-progress">
+              <div class="live-progress-head">
+                <span>${liveProgressLabel}</span>
+                <span>${progressPct > 0 ? `${progressPct} %` : "läuft…"}</span>
+              </div>
+              <div class="pbar"><div style="width:${liveProgressPct}%"></div></div>
+            </div>
+          ` : ""}
+
           <div class="kpis">
             <div class="kpi"><div class="kpi-label">Offene Updates</div><div class="kpi-val">${total}</div></div>
             <div class="kpi"><div class="kpi-label">PVE Version / Temp</div><div class="kpi-val">${hostAttrs.pve_version || "PVE"}${hostAttrs.cpu_temp ? ` · ${hostAttrs.cpu_temp}°C` : ""}</div></div>
@@ -261,9 +320,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           </div>
 
           <div class="actions">
-            <button data-btn="button.proxmox_updates_jetzt_prufen" data-label="Update-Prüfung">${icons.refresh} Jetzt prüfen</button>
-            <button class="primary" data-btn="button.proxmox_alle_aktualisieren" data-label="Alle Updates">${icons.update} Alle aktualisieren</button>
-            <button class="danger" data-btn="button.proxmox_host_neustart" data-label="Host-Neustart" data-confirm="Proxmox Host (PVE) wirklich neu starten?">${icons.power} Host Neustart</button>
+            <button data-btn="button.proxmox_updates_jetzt_prufen" data-label="Update-Prüfung" ${checkBusy ? "disabled" : ""}>
+              ${checkBusy ? icons.spin : icons.refresh} ${checkBusy ? "Prüft…" : "Jetzt prüfen"}
+            </button>
+            ${total > 0 ? `
+              <button class="primary" data-btn="button.proxmox_alle_aktualisieren" data-label="Alle Updates" ${allBusy ? "disabled" : ""}>
+                ${allBusy ? icons.spin : icons.update} ${allBusy ? "Aktualisiert…" : `Alle aktualisieren (${total})`}
+              </button>
+            ` : ""}
+            <button class="danger" data-btn="button.proxmox_host_neustart" data-label="Host-Neustart" data-confirm="Proxmox Host (PVE) wirklich neu starten?" ${hostRebootBusy ? "disabled" : ""}>
+              ${hostRebootBusy ? icons.spin : icons.power} ${hostRebootBusy ? "Startet neu…" : "Host Neustart"}
+            </button>
           </div>
         </div>
 
@@ -299,10 +366,15 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               </div>
               ${this._renderBar("Disk", hostDisk, hostAttrs.disk_text || "")}
               ${this._renderBar("RAM", hostRam, hostAttrs.ram_text || "")}
+              ${this._busy[hostUpdateId] ? `<div class="card-progress"><div class="pbar"><div style="width:65%"></div></div></div>` : ""}
               ${hostHasUpdate && hostAttrs.release_summary ? `<div class="release-box">${hostAttrs.release_summary}</div>` : ""}
-              <div class="card-foot">
-                <button class="sm ${hostHasUpdate ? "primary" : ""}" data-install="${hostUpdateId}" data-label="PVE Host">${icons.update} ${hostHasUpdate ? "Installieren" : "Prüfen"}</button>
-              </div>
+              ${hostHasUpdate ? `
+                <div class="card-foot">
+                  <button class="sm primary" data-install="${hostUpdateId}" data-label="PVE Host" ${this._busy[hostUpdateId] ? "disabled" : ""}>
+                    ${this._busy[hostUpdateId] ? icons.spin : icons.update} ${this._busy[hostUpdateId] ? "Installiert…" : "Installieren"}
+                  </button>
+                </div>
+              ` : ""}
             </div>
           </div>
         ` : ""}
@@ -319,6 +391,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               const latest = a.latest_version || "aktuell";
               const disk = this._val(`sensor.${slug}_disk`, "–");
               const ram = this._val(`sensor.${slug}_ram`, "–");
+              const isUpdBusy = Boolean(this._busy[id]);
+              const rbId = `button.${slug}_neustart`;
+              const isRbBusy = Boolean(this._busy[rbId]);
               return `
                 <div class="card ${isOn ? "has-update" : ""}">
                   <div class="card-head">
@@ -335,10 +410,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
                   </div>
                   ${this._renderBar("Disk", disk, a.disk_text || "")}
                   ${this._renderBar("RAM", ram, a.ram_text || "")}
+                  ${(isUpdBusy || isRbBusy) ? `<div class="card-progress"><div class="pbar"><div style="width:65%"></div></div></div>` : ""}
                   ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
                   <div class="card-foot">
-                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Aktualisieren" : "Prüfen"}</button>
-                    <button class="sm" data-btn="button.${slug}_neustart" data-label="Neustart ${name}" data-confirm="VM ${name} wirklich neu starten?">${icons.restart} Neustart</button>
+                    ${isOn ? `
+                      <button class="sm primary" data-install="${id}" data-label="${name}" ${isUpdBusy ? "disabled" : ""}>
+                        ${isUpdBusy ? icons.spin : icons.update} ${isUpdBusy ? "Installiert…" : "Aktualisieren"}
+                      </button>
+                    ` : `<span></span>`}
+                    <button class="sm" data-btn="${rbId}" data-label="Neustart ${name}" data-confirm="VM ${name} wirklich neu starten?" ${isRbBusy ? "disabled" : ""}>
+                      ${isRbBusy ? icons.spin : icons.restart} ${isRbBusy ? "Startet neu…" : "Neustart"}
+                    </button>
                   </div>
                 </div>
               `;
@@ -358,6 +440,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               const latest = a.latest_version || "aktuell";
               const disk = this._val(`sensor.${slug}_disk`, "–");
               const ram = this._val(`sensor.${slug}_ram`, "–");
+              const isUpdBusy = Boolean(this._busy[id]);
+              const rbId = `button.${slug}_neustart`;
+              const isRbBusy = Boolean(this._busy[rbId]);
               return `
                 <div class="card ${isOn ? "has-update" : ""}">
                   <div class="card-head">
@@ -373,10 +458,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
                   </div>
                   ${this._renderBar("Disk", disk, a.disk_text || "")}
                   ${this._renderBar("RAM", ram, a.ram_text || "")}
+                  ${(isUpdBusy || isRbBusy) ? `<div class="card-progress"><div class="pbar"><div style="width:65%"></div></div></div>` : ""}
                   ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
                   <div class="card-foot">
-                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Aktualisieren" : "Prüfen"}</button>
-                    <button class="sm" data-btn="button.${slug}_neustart" data-label="Neustart ${name}" data-confirm="LXC ${name} wirklich neu starten?">${icons.restart} Neustart</button>
+                    ${isOn ? `
+                      <button class="sm primary" data-install="${id}" data-label="${name}" ${isUpdBusy ? "disabled" : ""}>
+                        ${isUpdBusy ? icons.spin : icons.update} ${isUpdBusy ? "Installiert…" : "Aktualisieren"}
+                      </button>
+                    ` : `<span></span>`}
+                    <button class="sm" data-btn="${rbId}" data-label="Neustart ${name}" data-confirm="LXC ${name} wirklich neu starten?" ${isRbBusy ? "disabled" : ""}>
+                      ${isRbBusy ? icons.spin : icons.restart} ${isRbBusy ? "Startet neu…" : "Neustart"}
+                    </button>
                   </div>
                 </div>
               `;
@@ -396,6 +488,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               const latest = a.latest_version || "aktuell";
               const imgs = a.images || [];
               const runTxt = a.containers_total ? `${a.containers_running ?? 0}/${a.containers_total} running` : `${imgs.length} Image(s)`;
+              const isUpdBusy = Boolean(this._busy[id]);
               return `
                 <div class="card ${isOn ? "has-update" : ""}">
                   <div class="card-head">
@@ -409,11 +502,18 @@ class ProxmoxUpdatesPanel extends HTMLElement {
                     <span class="pill ver">Version: ${installed}</span>
                     <span class="pill">${runTxt}</span>
                   </div>
+                  ${isUpdBusy ? `<div class="card-progress"><div class="pbar"><div style="width:65%"></div></div></div>` : ""}
                   ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
-                  <div class="card-foot">
-                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Image aktualisieren" : "Pull / Update"}</button>
-                    ${a.release_url ? `<a class="btn sm" href="${a.release_url}" target="_blank" rel="noopener">${icons.ext} Releases</a>` : ""}
-                  </div>
+                  ${(isOn || a.release_url) ? `
+                    <div class="card-foot">
+                      ${isOn ? `
+                        <button class="sm primary" data-install="${id}" data-label="${name}" ${isUpdBusy ? "disabled" : ""}>
+                          ${isUpdBusy ? icons.spin : icons.update} ${isUpdBusy ? "Aktualisiert…" : "Image aktualisieren"}
+                        </button>
+                      ` : `<span></span>`}
+                      ${a.release_url ? `<a class="btn sm" href="${a.release_url}" target="_blank" rel="noopener">${icons.ext} Releases</a>` : ""}
+                    </div>
+                  ` : ""}
                 </div>
               `;
             }).join("")}

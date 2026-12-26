@@ -1,4 +1,4 @@
-"""Binary sensors for Proxmox reboot and active update state."""
+"""Binary sensors for Proxmox reboot, checking, and active update state."""
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
@@ -20,6 +20,7 @@ async def async_setup_entry(
     async_add_entities([
         ProxmoxRebootRequiredSensor(coordinator),
         ProxmoxUpdatingSensor(coordinator),
+        ProxmoxCheckingSensor(coordinator),
     ])
 
 
@@ -51,3 +52,18 @@ class ProxmoxUpdatingSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return bool((self.coordinator.data or {}).get("updating"))
+
+
+class ProxmoxCheckingSensor(CoordinatorEntity, BinarySensorEntity):
+    """True while an update check is currently running."""
+
+    _attr_name = "Proxmox Prüfung läuft"
+    _attr_unique_id = "proxmox_updates_checking"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+
+    @property
+    def is_on(self) -> bool:
+        return bool((self.coordinator.data or {}).get("checking"))

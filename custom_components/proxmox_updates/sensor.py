@@ -1,4 +1,4 @@
-"""Status, resource, and backup age sensors for Proxmox Host, LXCs, VMs & Docker."""
+"""Status, resource, progress, and backup age sensors for Proxmox Host, LXCs, VMs & Docker."""
 from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
@@ -26,6 +26,8 @@ async def async_setup_entry(
         ProxmoxRootSensor(coordinator, "Proxmox Letzte Prüfung", "proxmox_updates_last_check", "last_check", "mdi:clock-check-outline"),
         ProxmoxRootSensor(coordinator, "Proxmox Letzter Fehler", "proxmox_updates_last_error", "last_error", "mdi:alert-circle-outline"),
         ProxmoxRootSensor(coordinator, "Proxmox Backup Alter", "proxmox_backup_age_days", "backup_age_days", "mdi:backup-restore", "Tage"),
+        ProxmoxRootSensor(coordinator, "Proxmox Fortschritt", "proxmox_updates_progress", "progress", "mdi:progress-clock", "%"),
+        ProxmoxRootSensor(coordinator, "Proxmox Fortschritt Text", "proxmox_updates_progress_text", "progress_text", "mdi:text-short"),
         ProxmoxNestedSensor(coordinator, "Proxmox Host Disk", "proxmox_host_disk_pct", ("host", "disk_pct"), "mdi:harddisk", "%"),
         ProxmoxNestedSensor(coordinator, "Proxmox Host RAM", "proxmox_host_ram_pct", ("host", "ram_pct"), "mdi:memory", "%"),
     ])

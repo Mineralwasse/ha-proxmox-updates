@@ -24,8 +24,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Proxmox Updates from a config entry."""
     url = entry.data["url"].rstrip("/")
     api_key = entry.data.get("api_key", "")
-    interval = entry.data.get("scan_interval", 300)
+    normal_interval = timedelta(seconds=entry.data.get("scan_interval", 300))
+    fast_interval = timedelta(seconds=3)
     headers = {"X-API-Key": api_key} if api_key else {}
+
+    coordinator: DataUpdateCoordinator | None = None
 
     async def _async_fetch():
         try:
@@ -36,7 +39,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     resp.raise_for_status()
-                    return await resp.json()
+                    data = await resp.json()
+                    if coordinator is not None:
+                        active = bool(data.get("checking") or data.get("updating"))
+                        coordinator.update_interval = fast_interval if active else normal_interval
+                    return data
         except Exception as err:
             raise UpdateFailed(f"Error fetching {url}/status: {err}") from err
 
@@ -45,7 +52,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER,
         name=DOMAIN,
         update_method=_async_fetch,
-        update_interval=timedelta(seconds=interval),
+        update_interval=normal_interval,
     )
     await coordinator.async_config_entry_first_refresh()
 
