@@ -1,4 +1,4 @@
-"""Button entities to check, update, and reboot Proxmox targets."""
+"""Button entities to check, update, and reboot Proxmox LXC/VM targets."""
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +28,6 @@ async def async_setup_entry(
     async_add_entities([
         ProxmoxActionButton(coordinator, url, headers, "Proxmox Updates jetzt prüfen", "proxmox_updates_check_now", "mdi:refresh", "/check"),
         ProxmoxActionButton(coordinator, url, headers, "Proxmox alle aktualisieren", "proxmox_updates_install_all", "mdi:update", "/update/all"),
-        ProxmoxActionButton(coordinator, url, headers, "Proxmox Host Neustart", "proxmox_host_reboot_btn", "mdi:restart", "/reboot/host"),
     ])
 
     @callback

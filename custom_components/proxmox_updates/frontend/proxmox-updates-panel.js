@@ -7,7 +7,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this._search = "";
     this._toast = "";
     this._toastTimer = null;
-    this._busy = {}; // entityId -> { label, ts }
+    this._busy = {};
   }
 
   set hass(hass) {
@@ -125,7 +125,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const vmUpdates = Object.keys(states).filter((id) => /^update\.proxmox_vm_\d+_/.test(id)).sort();
     const dockerUpdates = Object.keys(states).filter((id) => id.startsWith("update.proxmox_docker_")).sort();
 
-    const anyBusy = checking || updating || Object.keys(this._busy).length > 0;
     const statusBadge = updating
       ? `<span class="badge warn"><span class="dot pulse"></span>Update läuft…</span>`
       : checking
@@ -165,7 +164,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const icons = {
       refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
       update: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>`,
-      power: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>`,
       server: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`,
       restart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
       ext: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
@@ -177,7 +175,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
 
     const checkBusy = checking || Boolean(this._busy["button.proxmox_updates_jetzt_prufen"]);
     const allBusy = updating || Boolean(this._busy["button.proxmox_alle_aktualisieren"]);
-    const hostRebootBusy = Boolean(this._busy["button.proxmox_host_neustart"]);
     const liveProgressLabel = progressText && progressText !== "–" ? progressText : (updating ? `Update läuft (${lastResult})…` : "Prüfe Systeme…");
     const liveProgressPct = progressPct > 0 ? progressPct : 25;
 
@@ -194,11 +191,11 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .hero {
           background: linear-gradient(135deg, rgba(229,112,0,0.20) 0%, rgba(15,23,42,0.92) 65%);
           border: 1px solid rgba(229,112,0,0.35);
-          border-radius: 22px; padding: 24px 26px;
-          display: flex; flex-direction: column; gap: 16px;
-          margin-bottom: 18px; box-shadow: 0 12px 32px rgba(0,0,0,0.22);
+          border-radius: 22px; padding: 22px 26px;
+          display: flex; flex-direction: column; gap: 14px;
+          margin-bottom: 16px; box-shadow: 0 12px 32px rgba(0,0,0,0.22);
         }
-        .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+        .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
         .brand { display: flex; align-items: center; gap: 12px; }
         .brand-icon {
           width: 44px; height: 44px; border-radius: 13px;
@@ -209,30 +206,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .brand-icon svg { width: 24px; height: 24px; }
         .hero h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
         .meta { font-size: 12.5px; opacity: 0.78; margin-top: 3px; }
-        .live-progress {
-          background: rgba(15,23,42,0.65); border: 1px solid rgba(229,112,0,0.4);
-          border-radius: 14px; padding: 12px 14px;
-        }
+        .live-progress { background: rgba(15,23,42,0.65); border: 1px solid rgba(229,112,0,0.4); border-radius: 14px; padding: 12px 14px; }
         .live-progress-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; margin-bottom: 7px; }
         .pbar { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
         .pbar > div {
           height: 100%; border-radius: 999px;
           background: linear-gradient(90deg, #e57000, #fbbf24, #e57000);
-          background-size: 200% 100%;
-          animation: shimmer 1.6s linear infinite;
-          transition: width .35s ease;
+          background-size: 200% 100%; animation: shimmer 1.6s linear infinite; transition: width .35s ease;
         }
         @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-        .spinner {
-          width: 13px; height: 13px; border-radius: 50%;
-          border: 2px solid rgba(255,255,255,0.28); border-top-color: currentColor;
-          animation: spin .75s linear infinite; display: inline-block;
-        }
+        .spinner { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.28); border-top-color: currentColor; animation: spin .75s linear infinite; display: inline-block; }
         @keyframes spin { to { transform: rotate(360deg); } }
-        .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-        .kpi { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; padding: 11px 14px; }
-        .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
-        .kpi-val { font-size: 18px; font-weight: 800; margin-top: 4px; }
         .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-weight: 600; font-size: 12px; white-space: nowrap; }
         .pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09); }
         .pill.ver { color: #38bdf8; border-color: rgba(56,189,248,0.3); background: rgba(56,189,248,0.1); }
@@ -246,11 +230,11 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .badge.orange { background: rgba(229,112,0,0.22); color: #fb923c; border: 1px solid rgba(229,112,0,0.5); }
         .badge.warn { background: rgba(245,158,11,0.22); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
         .badge.danger { background: rgba(239,68,68,0.22); color: #f87171; border: 1px solid rgba(239,68,68,0.5); }
-        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         button, a.btn {
           display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
           border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06);
-          color: inherit; padding: 9px 14px; border-radius: 11px;
+          color: inherit; padding: 8px 14px; border-radius: 11px;
           font-weight: 600; font-size: 13px; cursor: pointer;
           transition: transform .12s ease, background .15s ease, opacity .15s ease;
         }
@@ -259,7 +243,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         button:hover:not(:disabled), a.btn:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
         button.primary { background: #e57000; border-color: #e57000; color: #fff; }
         button.primary:hover:not(:disabled) { background: #f2851d; }
-        button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
         button.sm, a.btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
         .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 6px; }
         .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -293,12 +276,20 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               <div class="brand-icon">${icons.server}</div>
               <div>
                 <h1>Proxmox Center</h1>
-                <div class="meta">Letzte Prüfung: ${lastCheck} · Job: ${lastResult}</div>
+                <div class="meta">Letzte Prüfung: ${lastCheck} · Backup-Alter: ${backupAge === "–" ? "–" : `${backupAge} Tage`} · Status: ${lastResult}</div>
               </div>
             </div>
             <div class="actions">
               ${statusBadge}
-              ${rebootReq ? `<span class="badge danger">Neustart erforderlich</span>` : ""}
+              ${rebootReq ? `<span class="badge danger">Host-Neustart nötig</span>` : ""}
+              <button data-btn="button.proxmox_updates_jetzt_prufen" data-label="Update-Prüfung" ${checkBusy ? "disabled" : ""}>
+                ${checkBusy ? icons.spin : icons.refresh} ${checkBusy ? "Prüft…" : "Jetzt prüfen"}
+              </button>
+              ${total > 0 ? `
+                <button class="primary" data-btn="button.proxmox_alle_aktualisieren" data-label="Alle Updates" ${allBusy ? "disabled" : ""}>
+                  ${allBusy ? icons.spin : icons.update} ${allBusy ? "Aktualisiert…" : `Alle aktualisieren (${total})`}
+                </button>
+              ` : ""}
             </div>
           </div>
 
@@ -311,27 +302,6 @@ class ProxmoxUpdatesPanel extends HTMLElement {
               <div class="pbar"><div style="width:${liveProgressPct}%"></div></div>
             </div>
           ` : ""}
-
-          <div class="kpis">
-            <div class="kpi"><div class="kpi-label">Offene Updates</div><div class="kpi-val">${total}</div></div>
-            <div class="kpi"><div class="kpi-label">PVE Version / Temp</div><div class="kpi-val">${hostAttrs.pve_version || "PVE"}${hostAttrs.cpu_temp ? ` · ${hostAttrs.cpu_temp}°C` : ""}</div></div>
-            <div class="kpi"><div class="kpi-label">LXCs · VMs · Docker</div><div class="kpi-val">${lxcUpdates.length} · ${vmUpdates.length} · ${dockerUpdates.length}</div></div>
-            <div class="kpi"><div class="kpi-label">Backup-Alter</div><div class="kpi-val">${backupAge === "–" ? "–" : `${backupAge} Tage`}</div></div>
-          </div>
-
-          <div class="actions">
-            <button data-btn="button.proxmox_updates_jetzt_prufen" data-label="Update-Prüfung" ${checkBusy ? "disabled" : ""}>
-              ${checkBusy ? icons.spin : icons.refresh} ${checkBusy ? "Prüft…" : "Jetzt prüfen"}
-            </button>
-            ${total > 0 ? `
-              <button class="primary" data-btn="button.proxmox_alle_aktualisieren" data-label="Alle Updates" ${allBusy ? "disabled" : ""}>
-                ${allBusy ? icons.spin : icons.update} ${allBusy ? "Aktualisiert…" : `Alle aktualisieren (${total})`}
-              </button>
-            ` : ""}
-            <button class="danger" data-btn="button.proxmox_host_neustart" data-label="Host-Neustart" data-confirm="Proxmox Host (PVE) wirklich neu starten?" ${hostRebootBusy ? "disabled" : ""}>
-              ${hostRebootBusy ? icons.spin : icons.power} ${hostRebootBusy ? "Startet neu…" : "Host Neustart"}
-            </button>
-          </div>
         </div>
 
         ${lastError ? `<div class="err-banner">Letzter Fehler: ${lastError}</div>` : ""}

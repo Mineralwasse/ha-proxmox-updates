@@ -1,7 +1,7 @@
 {
   "domain": "proxmox_updates",
   "name": "Proxmox LXC & Docker Updates",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "config_flow": true,
   "documentation": "https://github.com/Mineralwasse/ha-proxmox-updates",
   "requirements": [],
