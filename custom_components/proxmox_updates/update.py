@@ -14,6 +14,33 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import DOMAIN
 
 
+def _apt_versions(info: dict[str, Any]) -> tuple[str, str]:
+    pkgs = info.get("packages") or []
+    count = info.get("updates", 0)
+    if count == 1 and pkgs and isinstance(pkgs[0], dict):
+        p = pkgs[0]
+        if p.get("installed") and p.get("latest"):
+            return p["installed"], p["latest"]
+    if count > 0:
+        return "veraltet", f"{count} Paket(e)"
+    return "aktuell", "aktuell"
+
+
+def _apt_summary(info: dict[str, Any]) -> str | None:
+    if info.get("changelog"):
+        return info["changelog"]
+    pkgs = info.get("packages") or []
+    if not pkgs:
+        return None
+    lines = []
+    for p in pkgs:
+        if isinstance(p, dict):
+            lines.append(f"- **{p.get('name')}**: `{p.get('installed', '')}` → `{p.get('latest', '')}`")
+        else:
+            lines.append(f"- {p}")
+    return "\n".join(lines)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -37,7 +64,7 @@ async def async_setup_entry(
 class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
     """Update entity for the Proxmox host (PVE)."""
 
-    _attr_supported_features = UpdateEntityFeature.INSTALL
+    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
     _attr_name = "Proxmox Host (PVE)"
     _attr_unique_id = "proxmox_host_update"
 
@@ -52,17 +79,18 @@ class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        return "aktuell" if not self._info.get("update_available") else "veraltet"
+        return _apt_versions(self._info)[0]
 
     @property
     def latest_version(self) -> str | None:
-        count = self._info.get("updates", 0)
-        return f"{count} Paket(e)" if count > 0 else "aktuell"
+        return _apt_versions(self._info)[1]
 
     @property
     def release_summary(self) -> str | None:
-        pkgs = self._info.get("packages") or []
-        return "Ausstehende Pakete:\n- " + "\n- ".join(pkgs) if pkgs else None
+        return _apt_summary(self._info)
+
+    async def async_release_notes(self) -> str | None:
+        return _apt_summary(self._info)
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
@@ -75,7 +103,7 @@ class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
 class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
     """Update entity for a Proxmox LXC container."""
 
-    _attr_supported_features = UpdateEntityFeature.INSTALL
+    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
 
     def __init__(self, coordinator, url: str, headers: dict, vmid: str, name: str) -> None:
         super().__init__(coordinator)
@@ -91,17 +119,18 @@ class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        return "aktuell" if not self._info.get("update_available") else "veraltet"
+        return _apt_versions(self._info)[0]
 
     @property
     def latest_version(self) -> str | None:
-        count = self._info.get("updates", 0)
-        return f"{count} Paket(e)" if count > 0 else "aktuell"
+        return _apt_versions(self._info)[1]
 
     @property
     def release_summary(self) -> str | None:
-        pkgs = self._info.get("packages") or []
-        return "Ausstehende Pakete:\n- " + "\n- ".join(pkgs) if pkgs else None
+        return _apt_summary(self._info)
+
+    async def async_release_notes(self) -> str | None:
+        return _apt_summary(self._info)
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
@@ -114,7 +143,7 @@ class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
 class ProxmoxDockerUpdate(CoordinatorEntity, UpdateEntity):
     """Update entity for a Docker Compose stack inside a Proxmox LXC."""
 
-    _attr_supported_features = UpdateEntityFeature.INSTALL
+    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.RELEASE_NOTES
 
     def __init__(self, coordinator, url: str, headers: dict, stack: str, label: str) -> None:
         super().__init__(coordinator)
@@ -130,17 +159,24 @@ class ProxmoxDockerUpdate(CoordinatorEntity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        return "aktuell" if not self._info.get("update_available") else "veraltet"
+        return self._info.get("installed_version") or ("veraltet" if self._info.get("update_available") else "aktuell")
 
     @property
     def latest_version(self) -> str | None:
-        count = self._info.get("updates", 0)
-        return f"{count} Image(s)" if count > 0 else "aktuell"
+        if self._info.get("update_available"):
+            return self._info.get("latest_version") or f"{self._info.get('updates', 1)} Image(s)"
+        return self.installed_version
+
+    @property
+    def release_url(self) -> str | None:
+        return self._info.get("release_url") or None
 
     @property
     def release_summary(self) -> str | None:
-        imgs = self._info.get("outdated") or []
-        return "Neue Images:\n- " + "\n- ".join(imgs) if imgs else None
+        return self._info.get("changelog") or None
+
+    async def async_release_notes(self) -> str | None:
+        return self._info.get("changelog") or None
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
