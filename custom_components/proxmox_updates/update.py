@@ -94,11 +94,27 @@ class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
+        if not self._info.get("update_available") and self._info.get("pve_version"):
+            return self._info["pve_version"]
         return _apt_versions(self._info)[0]
 
     @property
     def latest_version(self) -> str | None:
+        if not self._info.get("update_available") and self._info.get("pve_version"):
+            return self._info["pve_version"]
         return _apt_versions(self._info)[1]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "pve_version": self._info.get("pve_version"),
+            "kernel": self._info.get("kernel"),
+            "uptime": self._info.get("uptime"),
+            "load": self._info.get("load"),
+            "cpu_temp": self._info.get("cpu_temp"),
+            "disk_text": self._info.get("disk_text"),
+            "ram_text": self._info.get("ram_text"),
+        }
 
     @property
     def release_summary(self) -> str | None:
@@ -141,6 +157,16 @@ class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
         return _apt_versions(self._info)[1]
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "os": self._info.get("os"),
+            "ip": self._info.get("ip"),
+            "uptime": self._info.get("uptime"),
+            "disk_text": self._info.get("disk_text"),
+            "ram_text": self._info.get("ram_text"),
+        }
+
+    @property
     def release_summary(self) -> str | None:
         return _apt_summary(self._info)
 
@@ -181,6 +207,16 @@ class ProxmoxDockerUpdate(CoordinatorEntity, UpdateEntity):
         if self._info.get("update_available"):
             return self._info.get("latest_version") or f"{self._info.get('updates', 1)} Image(s)"
         return self.installed_version
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "dir": self._info.get("dir"),
+            "vmid": self._info.get("vmid"),
+            "images": self._info.get("images") or [],
+            "containers_running": self._info.get("containers_running"),
+            "containers_total": self._info.get("containers_total"),
+        }
 
     @property
     def release_url(self) -> str | None:

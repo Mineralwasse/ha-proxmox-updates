@@ -4,6 +4,7 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = null;
     this._filter = "all";
+    this._search = "";
     this._toast = "";
     this._toastTimer = null;
   }
@@ -64,10 +65,10 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     return "#22c55e";
   }
 
-  _renderBar(label, val) {
+  _renderBar(label, val, subText = "") {
     const hasVal = val !== "–" && val !== "" && !Number.isNaN(Number(val));
     const n = hasVal ? Math.min(100, Math.max(0, Number(val))) : 0;
-    const display = hasVal ? `${n}%` : "–";
+    const display = hasVal ? (subText ? `${subText} (${n}%)` : `${n}%`) : "–";
     const color = hasVal ? this._pctColor(n) : "rgba(255,255,255,0.18)";
     return `
       <div class="bar-wrap">
@@ -90,15 +91,20 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const hostDisk = this._val("sensor.proxmox_host_disk", "–");
     const hostRam = this._val("sensor.proxmox_host_ram", "–");
 
+    const hostUpdateId = "update.proxmox_host_pve";
+    const hostSt = states[hostUpdateId];
+    const hostAttrs = hostSt?.attributes || {};
+    const hostHasUpdate = hostSt?.state === "on";
+
+    const q = this._search.trim().toLowerCase();
+    const matchesSearch = (text) => !q || text.toLowerCase().includes(q);
+
     const lxcUpdates = Object.keys(states)
       .filter((id) => /^update\.proxmox_lxc_\d+_/.test(id))
       .sort();
     const dockerUpdates = Object.keys(states)
       .filter((id) => id.startsWith("update.proxmox_docker_"))
       .sort();
-    const hostUpdateId = "update.proxmox_host_pve";
-    const hostSt = states[hostUpdateId];
-    const hostHasUpdate = hostSt?.state === "on";
 
     const statusBadge = updating
       ? `<span class="badge warn"><span class="dot pulse"></span>Update läuft…</span>`
@@ -106,16 +112,24 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       ? `<span class="badge orange"><span class="dot"></span>${total} Update(s) verfügbar</span>`
       : `<span class="badge ok"><span class="dot"></span>Alles aktuell</span>`;
 
-    const showHost = this._filter === "all" || (this._filter === "updates" && hostHasUpdate);
+    const showHost =
+      (this._filter === "all" || (this._filter === "updates" && hostHasUpdate)) &&
+      matchesSearch(`pve host ${hostAttrs.pve_version || ""} ${hostAttrs.kernel || ""}`);
+
     const filteredLxcs = lxcUpdates.filter((id) => {
       if (this._filter === "docker") return false;
-      if (this._filter === "updates") return states[id]?.state === "on";
-      return true;
+      const st = states[id];
+      if (this._filter === "updates" && st?.state !== "on") return false;
+      const a = st?.attributes || {};
+      return matchesSearch(`${id} ${a.friendly_name || ""} ${a.ip || ""} ${a.os || ""}`);
     });
+
     const filteredDockers = dockerUpdates.filter((id) => {
       if (this._filter === "lxc") return false;
-      if (this._filter === "updates") return states[id]?.state === "on";
-      return true;
+      const st = states[id];
+      if (this._filter === "updates" && st?.state !== "on") return false;
+      const a = st?.attributes || {};
+      return matchesSearch(`${id} ${a.friendly_name || ""} ${a.installed_version || ""} ${a.dir || ""}`);
     });
 
     const icons = {
@@ -124,7 +138,11 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       power: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>`,
       server: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`,
       restart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+      ext: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
     };
+
+    const focusedInput = this.shadowRoot.activeElement?.id === "search-input";
+    const selStart = focusedInput ? this.shadowRoot.activeElement.selectionStart : null;
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -134,18 +152,16 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           background: var(--primary-background-color, #0b1120);
           color: var(--primary-text-color, #f1f5f9);
           font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
-          padding: 18px 20px 48px;
+          padding: 18px 20px 54px;
           box-sizing: border-box;
         }
-        .wrap { max-width: 1240px; margin: 0 auto; }
+        .wrap { max-width: 1280px; margin: 0 auto; }
         .hero {
           background: linear-gradient(135deg, rgba(229,112,0,0.20) 0%, rgba(15,23,42,0.92) 65%);
           border: 1px solid rgba(229,112,0,0.35);
           border-radius: 22px;
           padding: 24px 26px;
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
+          display: flex; flex-direction: column; gap: 16px;
           margin-bottom: 18px;
           box-shadow: 0 12px 32px rgba(0,0,0,0.22);
         }
@@ -164,16 +180,22 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .kpi {
           background: rgba(255,255,255,0.04);
           border: 1px solid rgba(255,255,255,0.07);
-          border-radius: 14px;
-          padding: 12px 14px;
+          border-radius: 14px; padding: 11px 14px;
         }
         .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
-        .kpi-val { font-size: 20px; font-weight: 800; margin-top: 4px; }
+        .kpi-val { font-size: 18px; font-weight: 800; margin-top: 4px; }
         .badge {
-          display: inline-flex; align-items: center; gap: 7px;
-          padding: 5px 12px; border-radius: 999px;
-          font-weight: 600; font-size: 12.5px;
+          display: inline-flex; align-items: center; gap: 6px;
+          padding: 4px 11px; border-radius: 999px;
+          font-weight: 600; font-size: 12px; white-space: nowrap;
         }
+        .pill {
+          display: inline-flex; align-items: center; gap: 4px;
+          padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+          background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09);
+        }
+        .pill.ver { color: #38bdf8; border-color: rgba(56,189,248,0.3); background: rgba(56,189,248,0.1); }
+        .pills { display: flex; flex-wrap: wrap; gap: 6px; }
         .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
         .dot.pulse { animation: pulse 1.2s infinite; }
         @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
@@ -182,52 +204,51 @@ class ProxmoxUpdatesPanel extends HTMLElement {
         .badge.warn { background: rgba(245,158,11,0.22); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
         .badge.danger { background: rgba(239,68,68,0.22); color: #f87171; border: 1px solid rgba(239,68,68,0.5); }
         .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-        button {
-          display: inline-flex; align-items: center; gap: 7px;
+        button, a.btn {
+          display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
           border: 1px solid rgba(255,255,255,0.12);
           background: rgba(255,255,255,0.06);
-          color: inherit;
-          padding: 9px 14px;
-          border-radius: 11px;
-          font-weight: 600; font-size: 13px;
-          cursor: pointer;
-          transition: transform .12s ease, background .15s ease, border-color .15s ease;
+          color: inherit; padding: 9px 14px; border-radius: 11px;
+          font-weight: 600; font-size: 13px; cursor: pointer;
+          transition: transform .12s ease, background .15s ease;
         }
-        button svg { width: 15px; height: 15px; flex-shrink: 0; }
-        button:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
+        button svg, a.btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+        button:hover, a.btn:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
         button.primary { background: #e57000; border-color: #e57000; color: #fff; }
         button.primary:hover { background: #f2851d; }
         button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
-        button.danger:hover { background: rgba(239,68,68,0.28); }
-        button.sm { padding: 7px 11px; font-size: 12px; border-radius: 9px; }
-        .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 6px; }
+        button.sm, a.btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
+        .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 6px; }
+        .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
         .tab { background: transparent; border: 1px solid rgba(255,255,255,0.1); opacity: .75; }
         .tab.active { background: rgba(229,112,0,0.2); border-color: rgba(229,112,0,0.6); color: #fb923c; opacity: 1; }
+        .search {
+          background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+          color: inherit; border-radius: 10px; padding: 7px 12px; font-size: 13px; min-width: 220px; outline: none;
+        }
+        .search:focus { border-color: rgba(229,112,0,0.7); }
         .section-title { font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; opacity: .65; margin: 22px 0 10px; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
         .card {
           background: var(--card-background-color, #1e293b);
           border: 1px solid rgba(255,255,255,0.08);
-          border-radius: 16px;
-          padding: 16px 18px;
-          display: flex; flex-direction: column; gap: 11px;
-          transition: border-color .15s ease, transform .15s ease;
+          border-radius: 16px; padding: 16px 18px;
+          display: flex; flex-direction: column; gap: 10px;
         }
-        .card:hover { border-color: rgba(255,255,255,0.16); }
         .card.has-update { border-color: rgba(229,112,0,0.65); box-shadow: 0 0 0 1px rgba(229,112,0,0.22); }
         .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
         .card-title { font-weight: 700; font-size: 15px; line-height: 1.25; }
-        .card-sub { font-size: 11.5px; opacity: .62; margin-top: 2px; }
+        .card-sub { font-size: 11.5px; opacity: .65; margin-top: 2px; }
         .bar-wrap { font-size: 12px; }
-        .bar-label { display: flex; justify-content: space-between; opacity: .82; margin-bottom: 4px; }
+        .bar-label { display: flex; justify-content: space-between; opacity: .85; margin-bottom: 4px; }
         .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
         .bar > div { height: 100%; border-radius: 999px; transition: width .35s ease; }
         .release-box {
           font-size: 11.5px; line-height: 1.45;
           background: rgba(229,112,0,0.09); border: 1px solid rgba(229,112,0,0.25);
-          border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 90px; overflow-y: auto;
+          border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 110px; overflow-y: auto;
         }
-        .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; padding-top: 4px; }
+        .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; padding-top: 4px; flex-wrap: wrap; }
         .err-banner {
           background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4);
           color: #fca5a5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px;
@@ -259,9 +280,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
 
           <div class="kpis">
             <div class="kpi"><div class="kpi-label">Offene Updates</div><div class="kpi-val">${total}</div></div>
-            <div class="kpi"><div class="kpi-label">PVE Disk / RAM</div><div class="kpi-val">${hostDisk}% · ${hostRam}%</div></div>
+            <div class="kpi"><div class="kpi-label">PVE Version / Temp</div><div class="kpi-val">${hostAttrs.pve_version || "PVE"}${hostAttrs.cpu_temp ? ` · ${hostAttrs.cpu_temp}°C` : ""}</div></div>
             <div class="kpi"><div class="kpi-label">LXCs / Docker</div><div class="kpi-val">${lxcUpdates.length} · ${dockerUpdates.length}</div></div>
-            <div class="kpi"><div class="kpi-label">Backup-Alter</div><div class="kpi-val">${backupAge === "–" ? "–" : `${backupAge} T`}</div></div>
+            <div class="kpi"><div class="kpi-label">Backup-Alter</div><div class="kpi-val">${backupAge === "–" ? "–" : `${backupAge} Tage`}</div></div>
           </div>
 
           <div class="actions">
@@ -273,11 +294,14 @@ class ProxmoxUpdatesPanel extends HTMLElement {
 
         ${lastError ? `<div class="err-banner">Letzter Fehler: ${lastError}</div>` : ""}
 
-        <div class="tabs">
-          <button class="tab sm ${this._filter === "all" ? "active" : ""}" data-filter="all">Alle</button>
-          <button class="tab sm ${this._filter === "updates" ? "active" : ""}" data-filter="updates">Updates verfügbar (${total})</button>
-          <button class="tab sm ${this._filter === "lxc" ? "active" : ""}" data-filter="lxc">LXCs (${lxcUpdates.length})</button>
-          <button class="tab sm ${this._filter === "docker" ? "active" : ""}" data-filter="docker">Docker (${dockerUpdates.length})</button>
+        <div class="toolbar">
+          <div class="tabs">
+            <button class="tab sm ${this._filter === "all" ? "active" : ""}" data-filter="all">Alle</button>
+            <button class="tab sm ${this._filter === "updates" ? "active" : ""}" data-filter="updates">Updates (${total})</button>
+            <button class="tab sm ${this._filter === "lxc" ? "active" : ""}" data-filter="lxc">LXCs (${lxcUpdates.length})</button>
+            <button class="tab sm ${this._filter === "docker" ? "active" : ""}" data-filter="docker">Docker (${dockerUpdates.length})</button>
+          </div>
+          <input id="search-input" class="search" type="search" placeholder="Suchen (Name, IP, Version…)" value="${this._search.replace(/"/g, "&quot;")}" />
         </div>
 
         ${showHost ? `
@@ -285,12 +309,21 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           <div class="grid">
             <div class="card ${hostHasUpdate ? "has-update" : ""}">
               <div class="card-head">
-                <div><div class="card-title">PVE Host</div><div class="card-sub">Proxmox VE Node</div></div>
-                <span class="badge ${hostHasUpdate ? "orange" : "ok"}">${hostHasUpdate ? hostSt?.attributes?.latest_version || "Update" : "Aktuell"}</span>
+                <div>
+                  <div class="card-title">PVE Host</div>
+                  <div class="card-sub">${hostAttrs.uptime ? `Uptime: ${hostAttrs.uptime}` : "Proxmox VE Node"}</div>
+                </div>
+                <span class="badge ${hostHasUpdate ? "orange" : "ok"}">${hostHasUpdate ? hostAttrs.latest_version || "Update" : "Aktuell"}</span>
               </div>
-              ${this._renderBar("Disk", hostDisk)}
-              ${this._renderBar("RAM", hostRam)}
-              ${hostHasUpdate && hostSt?.attributes?.release_summary ? `<div class="release-box">${hostSt.attributes.release_summary}</div>` : ""}
+              <div class="pills">
+                ${hostAttrs.pve_version ? `<span class="pill ver">${hostAttrs.pve_version}</span>` : ""}
+                ${hostAttrs.kernel ? `<span class="pill">Kernel ${hostAttrs.kernel}</span>` : ""}
+                ${hostAttrs.cpu_temp ? `<span class="pill">${hostAttrs.cpu_temp} °C</span>` : ""}
+                ${hostAttrs.load ? `<span class="pill">Load ${hostAttrs.load}</span>` : ""}
+              </div>
+              ${this._renderBar("Disk", hostDisk, hostAttrs.disk_text || "")}
+              ${this._renderBar("RAM", hostRam, hostAttrs.ram_text || "")}
+              ${hostHasUpdate && hostAttrs.release_summary ? `<div class="release-box">${hostAttrs.release_summary}</div>` : ""}
               <div class="card-foot">
                 <button class="sm ${hostHasUpdate ? "primary" : ""}" data-install="${hostUpdateId}" data-label="PVE Host">${icons.update} ${hostHasUpdate ? "Installieren" : "Prüfen"}</button>
               </div>
@@ -303,22 +336,29 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           <div class="grid">
             ${filteredLxcs.map((id) => {
               const st = states[id];
+              const a = st.attributes || {};
               const isOn = st.state === "on";
               const slug = id.replace(/^update\./, "");
-              const name = st.attributes.friendly_name?.replace("Proxmox LXC ", "") || id;
-              const latest = st.attributes.latest_version || "aktuell";
+              const name = a.friendly_name?.replace("Proxmox LXC ", "") || id;
+              const latest = a.latest_version || "aktuell";
               const disk = this._val(`sensor.${slug}_disk`, "–");
               const ram = this._val(`sensor.${slug}_ram`, "–");
-              const summary = st.attributes.release_summary;
               return `
                 <div class="card ${isOn ? "has-update" : ""}">
                   <div class="card-head">
-                    <div><div class="card-title">${name}</div><div class="card-sub">Debian / Linux Container</div></div>
+                    <div>
+                      <div class="card-title">${name}</div>
+                      <div class="card-sub">${a.uptime ? `Uptime: ${a.uptime}` : "LXC Container"}</div>
+                    </div>
                     <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
                   </div>
-                  ${this._renderBar("Disk", disk)}
-                  ${this._renderBar("RAM", ram)}
-                  ${isOn && summary ? `<div class="release-box">${summary}</div>` : ""}
+                  <div class="pills">
+                    ${a.os ? `<span class="pill ver">${a.os.replace("GNU/Linux ", "")}</span>` : ""}
+                    ${a.ip ? `<span class="pill">${a.ip}</span>` : ""}
+                  </div>
+                  ${this._renderBar("Disk", disk, a.disk_text || "")}
+                  ${this._renderBar("RAM", ram, a.ram_text || "")}
+                  ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
                   <div class="card-foot">
                     <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Aktualisieren" : "Prüfen"}</button>
                     <button class="sm" data-btn="button.${slug}_neustart" data-label="Neustart ${name}" data-confirm="LXC ${name} wirklich neu starten?">${icons.restart} Neustart</button>
@@ -334,19 +374,30 @@ class ProxmoxUpdatesPanel extends HTMLElement {
           <div class="grid">
             ${filteredDockers.map((id) => {
               const st = states[id];
+              const a = st.attributes || {};
               const isOn = st.state === "on";
-              const name = st.attributes.friendly_name?.replace("Proxmox Docker ", "") || id;
-              const latest = st.attributes.latest_version || "aktuell";
-              const summary = st.attributes.release_summary;
+              const name = a.friendly_name?.replace("Proxmox Docker ", "") || id;
+              const installed = a.installed_version || "aktuell";
+              const latest = a.latest_version || "aktuell";
+              const imgs = a.images || [];
+              const runTxt = a.containers_total ? `${a.containers_running ?? 0}/${a.containers_total} running` : `${imgs.length} Image(s)`;
               return `
                 <div class="card ${isOn ? "has-update" : ""}">
                   <div class="card-head">
-                    <div><div class="card-title">${name}</div><div class="card-sub">Docker Compose</div></div>
-                    <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+                    <div>
+                      <div class="card-title">${name}</div>
+                      <div class="card-sub">${a.dir || "Docker Compose"}</div>
+                    </div>
+                    <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? `${installed} → ${latest}` : "Aktuell"}</span>
                   </div>
-                  ${isOn && summary ? `<div class="release-box">${summary}</div>` : ""}
+                  <div class="pills">
+                    <span class="pill ver">Version: ${installed}</span>
+                    <span class="pill">${runTxt}</span>
+                  </div>
+                  ${isOn && a.release_summary ? `<div class="release-box">${a.release_summary}</div>` : ""}
                   <div class="card-foot">
                     <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Image aktualisieren" : "Pull / Update"}</button>
+                    ${a.release_url ? `<a class="btn sm" href="${a.release_url}" target="_blank" rel="noopener">${icons.ext} Releases</a>` : ""}
                   </div>
                 </div>
               `;
@@ -360,6 +411,17 @@ class ProxmoxUpdatesPanel extends HTMLElement {
       ${this._toast ? `<div class="toast">${this._toast}</div>` : ""}
     `;
 
+    const inp = this.shadowRoot.getElementById("search-input");
+    if (inp) {
+      if (focusedInput) {
+        inp.focus();
+        if (selStart !== null) inp.setSelectionRange(selStart, selStart);
+      }
+      inp.addEventListener("input", (e) => {
+        this._search = e.target.value;
+        this._render();
+      });
+    }
     this.shadowRoot.querySelectorAll("button[data-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._filter = btn.dataset.filter;
