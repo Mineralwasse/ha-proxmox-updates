@@ -1,0 +1,49 @@
+name: Auto Release from manifest.json
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "custom_components/proxmox_updates/manifest.json"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create GitHub Release if version tag is new
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(python3 -c 'import json; print(json.load(open("custom_components/proxmox_updates/manifest.json"))["version"])')
+          TAG="v${VERSION}"
+          echo "Detected version: ${TAG}"
+
+          if git rev-parse "${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists, skipping release."
+            exit 0
+          fi
+
+          NOTES=$(python3 - "${TAG}" <<'PY'
+          import re, sys
+          tag = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## {re.escape(tag)}\s*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          print(m.group(1).strip() if m else f"Release {tag}")
+          PY
+          )
+
+          gh release create "${TAG}" \
+            --target main \
+            --title "${TAG}" \
+            --notes "${NOTES}"
