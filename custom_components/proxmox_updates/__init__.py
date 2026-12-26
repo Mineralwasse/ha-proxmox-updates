@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from pathlib import Path
 
 import aiohttp
+from homeassistant.components import panel_custom
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 DOMAIN = "proxmox_updates"
 PLATFORMS = ["update", "button", "sensor", "binary_sensor"]
+PANEL_URL = "/proxmox_updates_frontend/proxmox-updates-panel.js"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -43,11 +47,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await coordinator.async_config_entry_first_refresh()
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data[entry.entry_id] = {
         "coordinator": coordinator,
         "url": url,
         "headers": headers,
     }
+
+    if not domain_data.get("_panel_registered"):
+        frontend_dir = Path(__file__).parent / "frontend"
+        await hass.http.async_register_static_paths([
+            StaticPathConfig("/proxmox_updates_frontend", str(frontend_dir), False)
+        ])
+        await panel_custom.async_register_panel(
+            hass,
+            webcomponent_name="proxmox-updates-panel",
+            frontend_url_path="proxmox-center",
+            sidebar_title="Proxmox Center",
+            sidebar_icon="mdi:server-network",
+            module_url=PANEL_URL,
+            embed_iframe=False,
+            require_admin=False,
+        )
+        domain_data["_panel_registered"] = True
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

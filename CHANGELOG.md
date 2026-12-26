@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.4.0
+- **Eigenes Frontend-Panel („Proxmox Center“):** Wird bei der Installation vollautomatisch in der Home-Assistant-Seitenleiste registriert (kein Lovelace-Dashboard oder YAML nötig).
+- Modernes Dark/Light-Design mit Hero-Status-Banner, Proxmox-Akzentfarben, animierten Disk-/RAM-Balken und Direkt-Buttons für Updates & Neustarts.
+
 ## v1.3.1
 - Versionsbump auf `1.3.1` für HACS-Release-Erkennung.
 
