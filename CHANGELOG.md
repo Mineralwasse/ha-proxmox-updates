@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.3.1
+- Versionsbump auf `1.3.1` für HACS-Release-Erkennung.
+
 ## v1.3.0
 - **PVE Host & LXC Ressourcen:** Neue Sensoren für `Disk %` und `RAM %` pro Host und laufendem LXC.
 - **Backup-Alter-Sensor:** `sensor.proxmox_backup_alter` zeigt das Alter des letzten `vzdump`-Backups in Tagen.
