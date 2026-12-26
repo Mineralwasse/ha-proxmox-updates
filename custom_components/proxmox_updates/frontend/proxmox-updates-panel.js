@@ -3,6 +3,9 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._hass = null;
+    this._filter = "all";
+    this._toast = "";
+    this._toastTimer = null;
   }
 
   set hass(hass) {
@@ -11,30 +14,47 @@ class ProxmoxUpdatesPanel extends HTMLElement {
   }
 
   _val(id, fallback = "–") {
-    return this._hass?.states?.[id]?.state ?? fallback;
+    const s = this._hass?.states?.[id]?.state;
+    if (s === undefined || s === null || s === "unknown" || s === "unavailable") return fallback;
+    return s;
   }
 
   _formatDate(iso) {
-    if (!iso || iso === "–" || iso === "unknown" || iso === "unavailable") return "–";
+    if (!iso || iso === "–") return "–";
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString("de-DE", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }) + " Uhr";
+    return (
+      d.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }) + " Uhr"
+    );
   }
 
-  _press(entityId) {
+  _showToast(msg) {
+    this._toast = msg;
+    clearTimeout(this._toastTimer);
+    this._render();
+    this._toastTimer = setTimeout(() => {
+      this._toast = "";
+      this._render();
+    }, 3200);
+  }
+
+  _press(entityId, label, confirmMsg = null) {
     if (!this._hass) return;
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
     this._hass.callService("button", "press", { entity_id: entityId });
+    this._showToast(`${label} gestartet…`);
   }
 
-  _install(entityId) {
+  _install(entityId, label) {
     if (!this._hass) return;
     this._hass.callService("update", "install", { entity_id: entityId });
+    this._showToast(`Update für ${label} gestartet…`);
   }
 
   _pctColor(pct) {
@@ -42,6 +62,19 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     if (n >= 85) return "#ef4444";
     if (n >= 70) return "#f59e0b";
     return "#22c55e";
+  }
+
+  _renderBar(label, val) {
+    const hasVal = val !== "–" && val !== "" && !Number.isNaN(Number(val));
+    const n = hasVal ? Math.min(100, Math.max(0, Number(val))) : 0;
+    const display = hasVal ? `${n}%` : "–";
+    const color = hasVal ? this._pctColor(n) : "rgba(255,255,255,0.18)";
+    return `
+      <div class="bar-wrap">
+        <div class="bar-label"><span>${label}</span><span>${display}</span></div>
+        <div class="bar"><div style="width:${n}%;background:${color}"></div></div>
+      </div>
+    `;
   }
 
   _render() {
@@ -52,197 +85,294 @@ class ProxmoxUpdatesPanel extends HTMLElement {
     const rebootReq = this._val("binary_sensor.proxmox_neustart_erforderlich", "off") === "on";
     const lastCheck = this._formatDate(this._val("sensor.proxmox_letzte_prufung", "–"));
     const lastResult = this._val("sensor.proxmox_update_status", "idle");
+    const lastError = this._val("sensor.proxmox_letzter_fehler", "");
     const backupAge = this._val("sensor.proxmox_backup_alter", "–");
-    const hostDisk = Number(this._val("sensor.proxmox_host_disk", 0)) || 0;
-    const hostRam = Number(this._val("sensor.proxmox_host_ram", 0)) || 0;
+    const hostDisk = this._val("sensor.proxmox_host_disk", "–");
+    const hostRam = this._val("sensor.proxmox_host_ram", "–");
 
     const lxcUpdates = Object.keys(states)
-      .filter((id) => id.startsWith("update.proxmox_lxc_"))
+      .filter((id) => /^update\.proxmox_lxc_\d+_/.test(id))
       .sort();
     const dockerUpdates = Object.keys(states)
       .filter((id) => id.startsWith("update.proxmox_docker_"))
       .sort();
     const hostUpdateId = "update.proxmox_host_pve";
-    const hostHasUpdate = states[hostUpdateId]?.state === "on";
+    const hostSt = states[hostUpdateId];
+    const hostHasUpdate = hostSt?.state === "on";
 
     const statusBadge = updating
-      ? `<span class="badge warn">⏳ Update läuft…</span>`
+      ? `<span class="badge warn"><span class="dot pulse"></span>Update läuft…</span>`
       : total > 0
-      ? `<span class="badge orange">🟠 ${total} Update(s) verfügbar</span>`
-      : `<span class="badge ok">🟢 Alles aktuell</span>`;
+      ? `<span class="badge orange"><span class="dot"></span>${total} Update(s) verfügbar</span>`
+      : `<span class="badge ok"><span class="dot"></span>Alles aktuell</span>`;
+
+    const showHost = this._filter === "all" || (this._filter === "updates" && hostHasUpdate);
+    const filteredLxcs = lxcUpdates.filter((id) => {
+      if (this._filter === "docker") return false;
+      if (this._filter === "updates") return states[id]?.state === "on";
+      return true;
+    });
+    const filteredDockers = dockerUpdates.filter((id) => {
+      if (this._filter === "lxc") return false;
+      if (this._filter === "updates") return states[id]?.state === "on";
+      return true;
+    });
+
+    const icons = {
+      refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
+      update: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>`,
+      power: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>`,
+      server: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>`,
+      restart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+    };
 
     this.shadowRoot.innerHTML = `
       <style>
         :host {
           display: block;
           min-height: 100vh;
-          background: var(--primary-background-color, #0f172a);
+          background: var(--primary-background-color, #0b1120);
           color: var(--primary-text-color, #f1f5f9);
           font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
-          padding: 20px;
+          padding: 18px 20px 48px;
           box-sizing: border-box;
         }
-        .wrap { max-width: 1200px; margin: 0 auto; }
+        .wrap { max-width: 1240px; margin: 0 auto; }
         .hero {
-          background: linear-gradient(135deg, rgba(229,112,0,0.18), rgba(15,23,42,0.92));
+          background: linear-gradient(135deg, rgba(229,112,0,0.20) 0%, rgba(15,23,42,0.92) 65%);
           border: 1px solid rgba(229,112,0,0.35);
-          border-radius: 20px;
-          padding: 24px 28px;
+          border-radius: 22px;
+          padding: 24px 26px;
           display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          justify-content: space-between;
-          gap: 16px;
-          margin-bottom: 20px;
+          flex-direction: column;
+          gap: 18px;
+          margin-bottom: 18px;
+          box-shadow: 0 12px 32px rgba(0,0,0,0.22);
         }
-        .hero h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
-        .meta { font-size: 13px; opacity: 0.78; }
+        .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+        .brand { display: flex; align-items: center; gap: 12px; }
+        .brand-icon {
+          width: 44px; height: 44px; border-radius: 13px;
+          background: linear-gradient(135deg, #e57000, #f59e0b);
+          display: flex; align-items: center; justify-content: center;
+          color: #fff; box-shadow: 0 6px 16px rgba(229,112,0,0.35);
+        }
+        .brand-icon svg { width: 24px; height: 24px; }
+        .hero h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+        .meta { font-size: 12.5px; opacity: 0.78; margin-top: 3px; }
+        .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+        .kpi {
+          background: rgba(255,255,255,0.04);
+          border: 1px solid rgba(255,255,255,0.07);
+          border-radius: 14px;
+          padding: 12px 14px;
+        }
+        .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
+        .kpi-val { font-size: 20px; font-weight: 800; margin-top: 4px; }
         .badge {
-          display: inline-flex;
-          align-items: center;
-          padding: 6px 14px;
-          border-radius: 999px;
-          font-weight: 600;
-          font-size: 13px;
+          display: inline-flex; align-items: center; gap: 7px;
+          padding: 5px 12px; border-radius: 999px;
+          font-weight: 600; font-size: 12.5px;
         }
-        .badge.ok { background: rgba(34,197,94,0.18); color: #4ade80; border: 1px solid rgba(34,197,94,0.4); }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+        .dot.pulse { animation: pulse 1.2s infinite; }
+        @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
+        .badge.ok { background: rgba(34,197,94,0.16); color: #4ade80; border: 1px solid rgba(34,197,94,0.38); }
         .badge.orange { background: rgba(229,112,0,0.22); color: #fb923c; border: 1px solid rgba(229,112,0,0.5); }
         .badge.warn { background: rgba(245,158,11,0.22); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
         .badge.danger { background: rgba(239,68,68,0.22); color: #f87171; border: 1px solid rgba(239,68,68,0.5); }
-        .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
         button {
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
+          display: inline-flex; align-items: center; gap: 7px;
           border: 1px solid rgba(255,255,255,0.12);
           background: rgba(255,255,255,0.06);
           color: inherit;
-          padding: 10px 16px;
-          border-radius: 12px;
-          font-weight: 600;
-          font-size: 13px;
+          padding: 9px 14px;
+          border-radius: 11px;
+          font-weight: 600; font-size: 13px;
           cursor: pointer;
-          transition: transform .12s ease, background .15s ease;
+          transition: transform .12s ease, background .15s ease, border-color .15s ease;
         }
         button svg { width: 15px; height: 15px; flex-shrink: 0; }
         button:hover { background: rgba(255,255,255,0.14); transform: translateY(-1px); }
         button.primary { background: #e57000; border-color: #e57000; color: #fff; }
         button.primary:hover { background: #f2851d; }
-        button.danger { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
-        .section-title { font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin: 24px 0 12px; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+        button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+        button.danger:hover { background: rgba(239,68,68,0.28); }
+        button.sm { padding: 7px 11px; font-size: 12px; border-radius: 9px; }
+        .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 6px; }
+        .tab { background: transparent; border: 1px solid rgba(255,255,255,0.1); opacity: .75; }
+        .tab.active { background: rgba(229,112,0,0.2); border-color: rgba(229,112,0,0.6); color: #fb923c; opacity: 1; }
+        .section-title { font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; opacity: .65; margin: 22px 0 10px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
         .card {
           background: var(--card-background-color, #1e293b);
           border: 1px solid rgba(255,255,255,0.08);
           border-radius: 16px;
           padding: 16px 18px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
+          display: flex; flex-direction: column; gap: 11px;
+          transition: border-color .15s ease, transform .15s ease;
         }
-        .card.has-update { border-color: rgba(229,112,0,0.6); box-shadow: 0 0 0 1px rgba(229,112,0,0.2); }
-        .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .card-title { font-weight: 700; font-size: 15px; }
-        .bar-wrap { font-size: 12px; opacity: 0.85; }
-        .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 4px; }
-        .bar > div { height: 100%; border-radius: 999px; transition: width .3s ease; }
-        .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; }
+        .card:hover { border-color: rgba(255,255,255,0.16); }
+        .card.has-update { border-color: rgba(229,112,0,0.65); box-shadow: 0 0 0 1px rgba(229,112,0,0.22); }
+        .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+        .card-title { font-weight: 700; font-size: 15px; line-height: 1.25; }
+        .card-sub { font-size: 11.5px; opacity: .62; margin-top: 2px; }
+        .bar-wrap { font-size: 12px; }
+        .bar-label { display: flex; justify-content: space-between; opacity: .82; margin-bottom: 4px; }
+        .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+        .bar > div { height: 100%; border-radius: 999px; transition: width .35s ease; }
+        .release-box {
+          font-size: 11.5px; line-height: 1.45;
+          background: rgba(229,112,0,0.09); border: 1px solid rgba(229,112,0,0.25);
+          border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; max-height: 90px; overflow-y: auto;
+        }
+        .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: auto; gap: 8px; padding-top: 4px; }
+        .err-banner {
+          background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4);
+          color: #fca5a5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px;
+        }
+        .empty { opacity: .65; font-size: 14px; padding: 24px 0; text-align: center; }
+        .toast {
+          position: fixed; bottom: 22px; right: 22px; z-index: 99;
+          background: #111827; color: #f8fafc; border: 1px solid rgba(229,112,0,0.55);
+          padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 600;
+          box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+        }
       </style>
 
       <div class="wrap">
         <div class="hero">
-          <div>
-            <h1>Proxmox Center</h1>
-            <div style="margin-bottom:8px;">
+          <div class="hero-top">
+            <div class="brand">
+              <div class="brand-icon">${icons.server}</div>
+              <div>
+                <h1>Proxmox Center</h1>
+                <div class="meta">Letzte Prüfung: ${lastCheck} · Job: ${lastResult}</div>
+              </div>
+            </div>
+            <div class="actions">
               ${statusBadge}
-              ${rebootReq ? `<span class="badge danger" style="margin-left:8px;">Neustart erforderlich</span>` : ""}
+              ${rebootReq ? `<span class="badge danger">Neustart erforderlich</span>` : ""}
             </div>
-            <div class="meta">Letzte Prüfung: ${lastCheck} · Status: ${lastResult} · Backup-Alter: ${backupAge} Tage</div>
           </div>
+
+          <div class="kpis">
+            <div class="kpi"><div class="kpi-label">Offene Updates</div><div class="kpi-val">${total}</div></div>
+            <div class="kpi"><div class="kpi-label">PVE Disk / RAM</div><div class="kpi-val">${hostDisk}% · ${hostRam}%</div></div>
+            <div class="kpi"><div class="kpi-label">LXCs / Docker</div><div class="kpi-val">${lxcUpdates.length} · ${dockerUpdates.length}</div></div>
+            <div class="kpi"><div class="kpi-label">Backup-Alter</div><div class="kpi-val">${backupAge === "–" ? "–" : `${backupAge} T`}</div></div>
+          </div>
+
           <div class="actions">
-            <button data-btn="button.proxmox_updates_jetzt_prufen">↻ Jetzt prüfen</button>
-            <button class="primary" data-btn="button.proxmox_alle_aktualisieren">⬆ Alle aktualisieren</button>
-            <button class="danger" data-btn="button.proxmox_host_neustart">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
-              Host Neustart
-            </button>
+            <button data-btn="button.proxmox_updates_jetzt_prufen" data-label="Update-Prüfung">${icons.refresh} Jetzt prüfen</button>
+            <button class="primary" data-btn="button.proxmox_alle_aktualisieren" data-label="Alle Updates">${icons.update} Alle aktualisieren</button>
+            <button class="danger" data-btn="button.proxmox_host_neustart" data-label="Host-Neustart" data-confirm="Proxmox Host (PVE) wirklich neu starten?">${icons.power} Host Neustart</button>
           </div>
         </div>
 
-        <div class="section-title">Proxmox Host (PVE)</div>
-        <div class="grid">
-          <div class="card ${hostHasUpdate ? "has-update" : ""}">
-            <div class="card-head">
-              <div class="card-title">PVE Host</div>
-              <span class="badge ${hostHasUpdate ? "orange" : "ok"}">${hostHasUpdate ? states[hostUpdateId]?.attributes?.latest_version || "Update" : "Aktuell"}</span>
-            </div>
-            <div class="bar-wrap">Disk: ${hostDisk}%<div class="bar"><div style="width:${hostDisk}%;background:${this._pctColor(hostDisk)}"></div></div></div>
-            <div class="bar-wrap">RAM: ${hostRam}%<div class="bar"><div style="width:${hostRam}%;background:${this._pctColor(hostRam)}"></div></div></div>
-            <div class="card-foot">
-              <button data-install="${hostUpdateId}" class="${hostHasUpdate ? "primary" : ""}">${hostHasUpdate ? "Installieren" : "Prüfen"}</button>
+        ${lastError ? `<div class="err-banner">Letzter Fehler: ${lastError}</div>` : ""}
+
+        <div class="tabs">
+          <button class="tab sm ${this._filter === "all" ? "active" : ""}" data-filter="all">Alle</button>
+          <button class="tab sm ${this._filter === "updates" ? "active" : ""}" data-filter="updates">Updates verfügbar (${total})</button>
+          <button class="tab sm ${this._filter === "lxc" ? "active" : ""}" data-filter="lxc">LXCs (${lxcUpdates.length})</button>
+          <button class="tab sm ${this._filter === "docker" ? "active" : ""}" data-filter="docker">Docker (${dockerUpdates.length})</button>
+        </div>
+
+        ${showHost ? `
+          <div class="section-title">Proxmox Host (PVE)</div>
+          <div class="grid">
+            <div class="card ${hostHasUpdate ? "has-update" : ""}">
+              <div class="card-head">
+                <div><div class="card-title">PVE Host</div><div class="card-sub">Proxmox VE Node</div></div>
+                <span class="badge ${hostHasUpdate ? "orange" : "ok"}">${hostHasUpdate ? hostSt?.attributes?.latest_version || "Update" : "Aktuell"}</span>
+              </div>
+              ${this._renderBar("Disk", hostDisk)}
+              ${this._renderBar("RAM", hostRam)}
+              ${hostHasUpdate && hostSt?.attributes?.release_summary ? `<div class="release-box">${hostSt.attributes.release_summary}</div>` : ""}
+              <div class="card-foot">
+                <button class="sm ${hostHasUpdate ? "primary" : ""}" data-install="${hostUpdateId}" data-label="PVE Host">${icons.update} ${hostHasUpdate ? "Installieren" : "Prüfen"}</button>
+              </div>
             </div>
           </div>
-        </div>
+        ` : ""}
 
-        <div class="section-title">LXC Container (${lxcUpdates.length})</div>
-        <div class="grid">
-          ${lxcUpdates.map((id) => {
-            const st = states[id];
-            const isOn = st.state === "on";
-            const name = st.attributes.friendly_name?.replace("Proxmox LXC ", "") || id;
-            const latest = st.attributes.latest_version || "aktuell";
-            const m = id.match(/lxc_(\d+)_/);
-            const vmid = m ? m[1] : "";
-            const disk = Number(this._val(`sensor.proxmox_lxc_${vmid}_disk`, 0)) || 0;
-            const ram = Number(this._val(`sensor.proxmox_lxc_${vmid}_ram`, 0)) || 0;
-            const hasMetrics = states[`sensor.proxmox_lxc_${vmid}_disk`] !== undefined;
-            return `
-              <div class="card ${isOn ? "has-update" : ""}">
-                <div class="card-head">
-                  <div class="card-title">${name}</div>
-                  <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+        ${filteredLxcs.length ? `
+          <div class="section-title">LXC Container (${filteredLxcs.length})</div>
+          <div class="grid">
+            ${filteredLxcs.map((id) => {
+              const st = states[id];
+              const isOn = st.state === "on";
+              const slug = id.replace(/^update\./, "");
+              const name = st.attributes.friendly_name?.replace("Proxmox LXC ", "") || id;
+              const latest = st.attributes.latest_version || "aktuell";
+              const disk = this._val(`sensor.${slug}_disk`, "–");
+              const ram = this._val(`sensor.${slug}_ram`, "–");
+              const summary = st.attributes.release_summary;
+              return `
+                <div class="card ${isOn ? "has-update" : ""}">
+                  <div class="card-head">
+                    <div><div class="card-title">${name}</div><div class="card-sub">Debian / Linux Container</div></div>
+                    <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+                  </div>
+                  ${this._renderBar("Disk", disk)}
+                  ${this._renderBar("RAM", ram)}
+                  ${isOn && summary ? `<div class="release-box">${summary}</div>` : ""}
+                  <div class="card-foot">
+                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Aktualisieren" : "Prüfen"}</button>
+                    <button class="sm" data-btn="button.${slug}_neustart" data-label="Neustart ${name}" data-confirm="LXC ${name} wirklich neu starten?">${icons.restart} Neustart</button>
+                  </div>
                 </div>
-                ${hasMetrics ? `
-                  <div class="bar-wrap">Disk: ${disk}%<div class="bar"><div style="width:${disk}%;background:${this._pctColor(disk)}"></div></div></div>
-                  <div class="bar-wrap">RAM: ${ram}%<div class="bar"><div style="width:${ram}%;background:${this._pctColor(ram)}"></div></div></div>
-                ` : ""}
-                <div class="card-foot">
-                  <button data-install="${id}" class="${isOn ? "primary" : ""}">${isOn ? "Aktualisieren" : "Installieren"}</button>
-                  <button data-btn="button.proxmox_lxc_${vmid}_neustart">Neustart</button>
-                </div>
-              </div>
-            `;
-          }).join("")}
-        </div>
+              `;
+            }).join("")}
+          </div>
+        ` : ""}
 
-        <div class="section-title">Docker-Compose Stacks (${dockerUpdates.length})</div>
-        <div class="grid">
-          ${dockerUpdates.map((id) => {
-            const st = states[id];
-            const isOn = st.state === "on";
-            const name = st.attributes.friendly_name?.replace("Proxmox Docker ", "") || id;
-            const latest = st.attributes.latest_version || "aktuell";
-            return `
-              <div class="card ${isOn ? "has-update" : ""}">
-                <div class="card-head">
-                  <div class="card-title">${name}</div>
-                  <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+        ${filteredDockers.length ? `
+          <div class="section-title">Docker-Compose Stacks (${filteredDockers.length})</div>
+          <div class="grid">
+            ${filteredDockers.map((id) => {
+              const st = states[id];
+              const isOn = st.state === "on";
+              const name = st.attributes.friendly_name?.replace("Proxmox Docker ", "") || id;
+              const latest = st.attributes.latest_version || "aktuell";
+              const summary = st.attributes.release_summary;
+              return `
+                <div class="card ${isOn ? "has-update" : ""}">
+                  <div class="card-head">
+                    <div><div class="card-title">${name}</div><div class="card-sub">Docker Compose</div></div>
+                    <span class="badge ${isOn ? "orange" : "ok"}">${isOn ? latest : "Aktuell"}</span>
+                  </div>
+                  ${isOn && summary ? `<div class="release-box">${summary}</div>` : ""}
+                  <div class="card-foot">
+                    <button class="sm ${isOn ? "primary" : ""}" data-install="${id}" data-label="${name}">${icons.update} ${isOn ? "Image aktualisieren" : "Pull / Update"}</button>
+                  </div>
                 </div>
-                <div class="card-foot">
-                  <button data-install="${id}" class="${isOn ? "primary" : ""}">${isOn ? "Image aktualisieren" : "Pull / Update"}</button>
-                </div>
-              </div>
-            `;
-          }).join("")}
-        </div>
+              `;
+            }).join("")}
+          </div>
+        ` : ""}
+
+        ${!showHost && !filteredLxcs.length && !filteredDockers.length ? `<div class="empty">Keine Einträge für diesen Filter.</div>` : ""}
       </div>
+
+      ${this._toast ? `<div class="toast">${this._toast}</div>` : ""}
     `;
 
+    this.shadowRoot.querySelectorAll("button[data-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._filter = btn.dataset.filter;
+        this._render();
+      });
+    });
     this.shadowRoot.querySelectorAll("button[data-btn]").forEach((btn) => {
-      btn.addEventListener("click", () => this._press(btn.dataset.btn));
+      btn.addEventListener("click", () =>
+        this._press(btn.dataset.btn, btn.dataset.label || "Aktion", btn.dataset.confirm || null)
+      );
     });
     this.shadowRoot.querySelectorAll("button[data-install]").forEach((btn) => {
-      btn.addEventListener("click", () => this._install(btn.dataset.install));
+      btn.addEventListener("click", () => this._install(btn.dataset.install, btn.dataset.label || "Update"));
     });
   }
 }
