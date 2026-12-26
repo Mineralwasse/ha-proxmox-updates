@@ -1,4 +1,4 @@
-"""Button entity to trigger an immediate Proxmox update check."""
+"""Button entities to check and update all Proxmox targets."""
 from __future__ import annotations
 
 import asyncio
@@ -17,26 +17,45 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the manual check button from a config entry."""
+    """Set up button entities from a config entry."""
     data = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([ProxmoxCheckUpdatesButton(data["coordinator"], data["url"], data["headers"])])
+    async_add_entities([
+        ProxmoxActionButton(
+            data["coordinator"],
+            data["url"],
+            data["headers"],
+            "Proxmox Updates jetzt prüfen",
+            "proxmox_updates_check_now",
+            "mdi:refresh",
+            "/check",
+        ),
+        ProxmoxActionButton(
+            data["coordinator"],
+            data["url"],
+            data["headers"],
+            "Proxmox alle aktualisieren",
+            "proxmox_updates_install_all",
+            "mdi:update",
+            "/update/all",
+        ),
+    ])
 
 
-class ProxmoxCheckUpdatesButton(ButtonEntity):
-    """Button that triggers an immediate update check on Proxmox."""
+class ProxmoxActionButton(ButtonEntity):
+    """Generic action button for the Proxmox update agent."""
 
-    _attr_name = "Proxmox Updates jetzt prüfen"
-    _attr_unique_id = "proxmox_updates_check_now"
-    _attr_icon = "mdi:refresh"
-
-    def __init__(self, coordinator, url: str, headers: dict) -> None:
+    def __init__(self, coordinator, url: str, headers: dict, name: str, unique_id: str, icon: str, path: str) -> None:
         self._coordinator = coordinator
         self._url = url
         self._headers = headers
+        self._attr_name = name
+        self._attr_unique_id = unique_id
+        self._attr_icon = icon
+        self._path = path
 
     async def async_press(self) -> None:
         async with aiohttp.ClientSession() as session:
-            async with session.post(f"{self._url}/check", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with session.post(f"{self._url}{self._path}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 resp.raise_for_status()
         await asyncio.sleep(3)
         await self._coordinator.async_request_refresh()

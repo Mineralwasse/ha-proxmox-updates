@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 DOMAIN = "proxmox_updates"
-PLATFORMS = ["update", "button"]
+PLATFORMS = ["update", "button", "sensor", "binary_sensor"]
 _LOGGER = logging.getLogger(__name__)
 
 

@@ -1,4 +1,4 @@
-"""Native Update entities for Proxmox LXCs and Docker Compose stacks."""
+"""Native Update entities for Proxmox Host, LXCs, and Docker Compose stacks."""
 from __future__ import annotations
 
 import asyncio
@@ -25,13 +25,46 @@ async def async_setup_entry(
     url = data["url"]
     headers = data["headers"]
 
-    entities: list[UpdateEntity] = []
+    entities: list[UpdateEntity] = [ProxmoxHostUpdate(coordinator, url, headers)]
     status = coordinator.data or {}
     for vmid, info in (status.get("lxcs") or {}).items():
         entities.append(ProxmoxLxcUpdate(coordinator, url, headers, vmid, info.get("name", vmid)))
     for stack, info in (status.get("docker") or {}).items():
         entities.append(ProxmoxDockerUpdate(coordinator, url, headers, stack, info.get("label", stack)))
     async_add_entities(entities, True)
+
+
+class ProxmoxHostUpdate(CoordinatorEntity, UpdateEntity):
+    """Update entity for the Proxmox host (PVE)."""
+
+    _attr_supported_features = UpdateEntityFeature.INSTALL
+    _attr_name = "Proxmox Host (PVE)"
+    _attr_unique_id = "proxmox_host_update"
+
+    def __init__(self, coordinator, url: str, headers: dict) -> None:
+        super().__init__(coordinator)
+        self._url = url
+        self._headers = headers
+
+    @property
+    def _info(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("host") or {}
+
+    @property
+    def installed_version(self) -> str | None:
+        return "aktuell" if not self._info.get("update_available") else "veraltet"
+
+    @property
+    def latest_version(self) -> str | None:
+        count = self._info.get("updates", 0)
+        return f"{count} Paket(e)" if count > 0 else "aktuell"
+
+    async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(f"{self._url}/update/host", headers=self._headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                resp.raise_for_status()
+        await asyncio.sleep(5)
+        await self.coordinator.async_request_refresh()
 
 
 class ProxmoxLxcUpdate(CoordinatorEntity, UpdateEntity):
@@ -82,12 +115,17 @@ class ProxmoxDockerUpdate(CoordinatorEntity, UpdateEntity):
         self._attr_unique_id = f"proxmox_docker_update_{stack}"
 
     @property
+    def _info(self) -> dict[str, Any]:
+        return ((self.coordinator.data or {}).get("docker") or {}).get(self._stack, {})
+
+    @property
     def installed_version(self) -> str | None:
-        return "latest"
+        return "aktuell" if not self._info.get("update_available") else "veraltet"
 
     @property
     def latest_version(self) -> str | None:
-        return "latest"
+        count = self._info.get("updates", 0)
+        return f"{count} Image(s)" if count > 0 else "aktuell"
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         async with aiohttp.ClientSession() as session:
