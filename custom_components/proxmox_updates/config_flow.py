@@ -9,7 +9,7 @@ from . import DOMAIN
 
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
-        vol.Required("url", default="http://192.168.1.99:8099"): str,
+        vol.Required("url", default="http://proxmox-host:8099"): str,
         vol.Optional("api_key", default=""): str,
         vol.Optional("scan_interval", default=300): int,
     }
