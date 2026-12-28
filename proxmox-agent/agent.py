@@ -952,10 +952,6 @@ def docker_update_plan(target):
     images_by_service = plan["services"]
     if not images_by_service:
         raise AgentError("No registry-backed Compose services can be updated")
-    if set(images_by_service) != set(plan["managed_services"]):
-        raise AgentError(
-            "Stack uses local builds; separate registry-backed services before updating"
-        )
     plan["running_replicas"] = compose_replicas(images_by_service, compose_ps(target))
     return plan
 
@@ -972,7 +968,11 @@ def install_docker(target, plan, progress, save_checkpoint=None):
     ):
         raise AgentError("Running Compose containers changed after the preflight")
     progress("Pulling registry images")
-    compose(target, ("pull", "--policy", "always"), timeout=600)
+    compose(
+        target,
+        ("pull", "--policy", "always", "--", *sorted(images_by_service)),
+        timeout=600,
+    )
     expected_ids = {}
     for image in plan["images"]:
         details = docker_inspect(target, image)

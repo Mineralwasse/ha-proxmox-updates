@@ -251,7 +251,7 @@ Remv unused [1.0]
         ):
             agent.install_docker(DOCKER, plan, Mock())
         command.assert_called_once_with(
-            DOCKER, ("pull", "--policy", "always"), timeout=600
+            DOCKER, ("pull", "--policy", "always", "--", "app"), timeout=600
         )
 
     def test_docker_verifies_digests_and_running_replica_id(self):
@@ -291,7 +291,7 @@ Remv unused [1.0]
         self.assertEqual(
             command.call_args_list,
             [
-                call(DOCKER, ("pull", "--policy", "always"), timeout=600),
+                call(DOCKER, ("pull", "--policy", "always", "--", "app"), timeout=600),
                 call(
                     DOCKER,
                     (
@@ -345,8 +345,21 @@ Remv unused [1.0]
         ):
             agent.install_docker(DOCKER, plan, Mock())
         command.assert_called_once_with(
-            DOCKER, ("pull", "--policy", "always"), timeout=600
+            DOCKER, ("pull", "--policy", "always", "--", "app"), timeout=600
         )
+
+    def test_docker_preflight_allows_mixed_stack_with_local_build(self):
+        plan = {
+            "services": {"app": "sample:latest"},
+            "managed_services": ["app", "local-worker"],
+        }
+        rows = [{"Service": "app", "State": "running", "ID": "sample-id"}]
+        with (
+            patch.object(agent, "docker_plan", return_value=plan),
+            patch.object(agent, "compose_ps", return_value=rows),
+        ):
+            updated = agent.docker_update_plan(DOCKER)
+        self.assertEqual(updated["running_replicas"], {"app": ["sample-id"]})
 
     def test_docker_preflight_rejects_missing_or_stopped_services(self):
         plan = {"services": {"app": "sample:latest"}, "managed_services": ["app"]}
